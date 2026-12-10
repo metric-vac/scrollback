@@ -1,0 +1,417 @@
+//! Turns a [`Dataset`] into the numbers the slides show.
+
+use crate::data::{Dataset, Platform, View};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// How watching is pieced together from start times. Two watches further apart
+/// than `gap` belong to different sittings; the end of a sitting's last video is
+/// never recorded, so it's assumed to run `last`. Seconds.
+pub struct Pace {
+    pub gap: i64,
+    pub last: i64,
+}
+
+impl Pace {
+    pub fn of(p: Platform) -> Pace {
+        match p {
+            // A long video looks just like a long pause, so YouTube gets more slack.
+            Platform::YouTube => Pace { gap: 30 * 60, last: 4 * 60 },
+            _ => Pace { gap: 5 * 60, last: 15 },
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Period {
+    Year(i32),
+    AllTime,
+}
+
+impl Period {
+    fn has(self, d: &NaiveDateTime) -> bool {
+        matches!(self, Period::AllTime) || self == Period::Year(d.year())
+    }
+    pub fn label(self) -> String {
+        match self {
+            Period::Year(y) => y.to_string(),
+            Period::AllTime => "All time".into(),
+        }
+    }
+}
+
+/// The viewer's standout habit.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Night,
+    Rabbit,
+    Liker,
+    Lurker,
+    Courier,
+    Poster,
+    Superfan,
+    Surfer,
+    Regular,
+}
+
+impl Kind {
+    pub fn name(self, p: Platform) -> [&'static str; 2] {
+        match self {
+            Kind::Night => ["Night", "shift"],
+            Kind::Rabbit => ["Rabbit", "holer"],
+            Kind::Liker => ["Heart", "thrower"],
+            Kind::Lurker => ["Silent", "watcher"],
+            Kind::Courier if p == Platform::Instagram => ["Inbox", "regular"],
+            Kind::Courier => ["Link", "dealer"],
+            Kind::Poster => ["Main", "character"],
+            Kind::Superfan => ["Super", "fan"],
+            Kind::Surfer => ["Channel", "surfer"],
+            Kind::Regular => ["Daily", "regular"],
+        }
+    }
+}
+
+pub struct Stats {
+    pub platform: Platform,
+    pub name: String,
+    pub period: Period,
+    /// Videos watched, or Instagram activity of every kind.
+    pub total: usize,
+    pub active_days: usize,
+    /// Days between the first and last watch, inclusive.
+    pub span_days: i64,
+    pub seconds: i64,
+    pub hours: [u32; 24],
+    /// Monday first.
+    pub weekdays: [u32; 7],
+    /// Videos per (month0, day0); all-time views add the years together.
+    pub calendar: [[u32; 31]; 12],
+    pub streak: usize,
+    /// Every watch in the longest sitting.
+    pub binge: Vec<NaiveDateTime>,
+    pub likes: usize,
+    /// Channels watched or accounts liked most, and how many there were in all.
+    pub top_creators: Vec<(String, u32)>,
+    pub creators: usize,
+    /// The video played most often, if any was played more than twice.
+    pub rewatch: Option<(String, String, u32)>,
+    pub songs: usize,
+    /// (title, artist, plays)
+    pub top_songs: Vec<(String, String, u32)>,
+    pub stories: usize,
+    pub searches: usize,
+    pub top_searches: Vec<(String, u32)>,
+    pub comments: usize,
+    pub top_words: Vec<(String, u32)>,
+    pub sent: usize,
+    pub received: usize,
+    pub top_chats: Vec<(String, u32)>,
+    pub shares: usize,
+    pub posts: usize,
+    pub post_likes: u64,
+    pub followers: usize,
+    pub following: usize,
+    pub kind: Kind,
+}
+
+/// Years worth offering, oldest first, and the one to open on: the latest year
+/// that isn't just a sliver of data (an export made on 2 January, say).
+pub fn years(d: &Dataset) -> (Vec<i32>, Period) {
+    let mut n: BTreeMap<i32, usize> = BTreeMap::new();
+    let texts = d.searches.iter().chain(&d.comments).map(|x| &x.0);
+    let msgs = d.chats.iter().flat_map(|c| c.messages.iter().map(|m| &m.0));
+    let posts = d.posts.iter().map(|p| &p.0);
+    for t in d.activity.iter().chain(d.likes.iter().map(|l| &l.0)).chain(texts).chain(msgs).chain(posts).chain(d.songs.iter().map(|s| &s.at)) {
+        *n.entry(t.year()).or_default() += 1;
+    }
+    let max = n.values().copied().max().unwrap_or(0);
+    let best = n.iter().rev().find(|(_, c)| **c * 20 >= max).map(|(y, _)| *y);
+    (n.into_keys().collect(), best.map_or(Period::AllTime, Period::Year))
+}
+
+impl Stats {
+    pub fn new(d: &Dataset, period: Period) -> Stats {
+        let count = |v: &[NaiveDateTime]| v.iter().filter(|t| period.has(t)).count();
+        let watches: Vec<_> = d.watches.iter().copied().filter(|t| period.has(t)).collect();
+        let activity: Vec<_> = d.activity.iter().copied().filter(|t| period.has(t)).collect();
+
+        let mut hours = [0; 24];
+        let mut weekdays = [0; 7];
+        let mut calendar = [[0; 31]; 12];
+        let mut daily: BTreeMap<NaiveDate, u32> = BTreeMap::new();
+        for t in &activity {
+            hours[t.hour() as usize] += 1;
+            weekdays[t.weekday().num_days_from_monday() as usize] += 1;
+            calendar[t.month0() as usize][t.day0() as usize] += 1;
+            *daily.entry(t.date()).or_default() += 1;
+        }
+
+        let (seconds, binge) = sittings(&watches, &Pace::of(d.platform));
+        let mut chats: Vec<(String, u32)> = Vec::new();
+        let (mut sent, mut received) = (0, 0);
+        for c in &d.chats {
+            let mut n = 0;
+            for (_, mine) in c.messages.iter().filter(|m| period.has(&m.0)) {
+                n += 1;
+                if *mine { sent += 1 } else { received += 1 }
+            }
+            if n > 0 {
+                let name = printable(&c.with);
+                chats.push((if name.is_empty() { "a friend".into() } else { name }, n));
+            }
+        }
+        chats.sort_by_key(|c| std::cmp::Reverse(c.1));
+        chats.truncate(5);
+
+        let in_period = |v: &'_ [(NaiveDateTime, String)]| -> Vec<String> {
+            v.iter().filter(|x| period.has(&x.0)).map(|x| x.1.clone()).collect()
+        };
+        let searches = in_period(&d.searches);
+        let comments = in_period(&d.comments);
+        let posts: Vec<_> = d.posts.iter().filter(|p| period.has(&p.0)).collect();
+
+        let likes: Vec<_> = d.likes.iter().filter(|l| period.has(&l.0)).collect();
+        let views: Vec<_> = d.views.iter().filter(|v| period.has(&v.at)).collect();
+        let by: Vec<String> = if d.platform == Platform::YouTube {
+            views.iter().map(|v| printable(&v.by)).collect()
+        } else {
+            likes.iter().map(|l| printable(&l.1)).collect()
+        };
+        let named = || by.iter().filter(|b| !b.is_empty());
+        let mut rewatch = plays(views.iter().copied(), 1);
+        rewatch.retain(|r| r.2 > 2);
+        let songs: Vec<_> = d.songs.iter().filter(|v| period.has(&v.at)).collect();
+
+        let mut s = Stats {
+            platform: d.platform,
+            name: printable(&d.name),
+            period,
+            total: activity.len(),
+            active_days: daily.len(),
+            span_days: match (activity.first(), activity.last()) {
+                (Some(a), Some(b)) => (b.date() - a.date()).num_days() + 1,
+                _ => 0,
+            },
+            seconds,
+            hours,
+            weekdays,
+            calendar,
+            streak: longest_streak(&daily),
+            binge,
+            likes: likes.len(),
+            creators: named().collect::<HashSet<_>>().len(),
+            top_creators: top(named().cloned(), 7),
+            rewatch: rewatch.pop(),
+            songs: songs.len(),
+            top_songs: plays(songs.iter().copied(), 5),
+            stories: count(&d.stories),
+            searches: searches.len(),
+            top_searches: top(searches.iter().map(|s| printable(s).to_lowercase()), 11),
+            comments: comments.len(),
+            top_words: top(comments.iter().flat_map(|c| words(c)), 6),
+            sent,
+            received,
+            top_chats: chats,
+            shares: count(&d.shares),
+            posts: posts.len(),
+            post_likes: posts.iter().map(|p| p.1).sum(),
+            followers: count(&d.followers),
+            following: count(&d.following),
+            kind: Kind::Regular,
+        };
+        s.kind = s.classify();
+        s
+    }
+
+    pub fn est_hours(&self) -> f32 {
+        self.seconds as f32 / 3600.0
+    }
+    pub fn per_day(&self) -> usize {
+        self.total / self.active_days.max(1)
+    }
+    pub fn peak_hour(&self) -> usize {
+        argmax(&self.hours)
+    }
+    pub fn peak_weekday(&self) -> usize {
+        argmax(&self.weekdays)
+    }
+    /// Share of activity between midnight and 5 am.
+    pub fn night_share(&self) -> f32 {
+        self.hours[..5].iter().sum::<u32>() as f32 / self.total.max(1) as f32
+    }
+    pub fn binge_seconds(&self) -> i64 {
+        match (self.binge.first(), self.binge.last()) {
+            (Some(a), Some(b)) => (*b - *a).num_seconds(),
+            _ => 0,
+        }
+    }
+
+    /// Share of everything that went to the top channel or account.
+    pub fn top_share(&self) -> f32 {
+        let all = if self.platform == Platform::YouTube { self.total } else { self.likes };
+        self.top_creators.first().map_or(0.0, |c| c.1 as f32 / all.max(1) as f32)
+    }
+
+    /// Scores each type against a "this is a lot" threshold; the furthest past it wins.
+    fn classify(&self) -> Kind {
+        let n = self.total.max(1) as f32;
+        let binge = self.binge_seconds() as f32 / 3600.0;
+        let mut scores = vec![(Kind::Regular, 1.0), (Kind::Night, self.night_share() / 0.22)];
+        scores.extend(match self.platform {
+            Platform::TikTok => {
+                let talk = (self.likes + 5 * self.comments + 5 * self.shares) as f32 / n;
+                vec![
+                    (Kind::Rabbit, binge / 4.0),
+                    (Kind::Liker, self.likes as f32 / n / 0.15),
+                    (Kind::Lurker, if self.total > 200 { (0.02 / talk.max(0.005)).min(2.0) } else { 0.0 }),
+                    (Kind::Courier, (self.shares + self.sent) as f32 / n / 0.12),
+                ]
+            }
+            Platform::Instagram => vec![
+                (Kind::Liker, self.likes as f32 / n / 0.65),
+                (Kind::Courier, self.sent as f32 / n / 0.6),
+                (Kind::Poster, (self.posts + self.stories) as f32 / self.active_days.max(1) as f32 / 0.5),
+            ],
+            Platform::YouTube => vec![
+                (Kind::Rabbit, binge / 5.0),
+                (Kind::Superfan, self.top_share() / 0.12),
+                (Kind::Surfer, if self.total > 100 { self.creators as f32 / n / 0.45 } else { 0.0 }),
+            ],
+        });
+        scores.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0
+    }
+}
+
+fn argmax(v: &[u32]) -> usize {
+    (0..v.len()).max_by_key(|&i| (v[i], std::cmp::Reverse(i))).unwrap_or(0)
+}
+
+/// Estimated seconds watched, and the watches of the longest sitting.
+fn sittings(w: &[NaiveDateTime], pace: &Pace) -> (i64, Vec<NaiveDateTime>) {
+    let (mut total, mut best, mut start) = (0, 0..0, 0);
+    for i in 0..w.len() {
+        let gap = w.get(i + 1).map(|n| (*n - w[i]).num_seconds());
+        match gap {
+            Some(g) if g <= pace.gap => total += g,
+            _ => {
+                total += pace.last;
+                let longer = best.is_empty() || w[i] - w[start] > w[best.end - 1] - w[best.start];
+                if longer {
+                    best = start..i + 1;
+                }
+                start = i + 1;
+            }
+        }
+    }
+    (total, w[best].to_vec())
+}
+
+fn longest_streak(daily: &BTreeMap<NaiveDate, u32>) -> usize {
+    let (mut best, mut run, mut prev) = (0, 0, None);
+    for d in daily.keys() {
+        run = if prev.is_some_and(|p: NaiveDate| p.succ_opt() == Some(*d)) { run + 1 } else { 1 };
+        best = best.max(run);
+        prev = Some(*d);
+    }
+    best
+}
+
+fn top(items: impl Iterator<Item = String>, n: usize) -> Vec<(String, u32)> {
+    let mut m: HashMap<String, u32> = HashMap::new();
+    for i in items.filter(|i| !i.is_empty()) {
+        *m.entry(i).or_default() += 1;
+    }
+    let mut v: Vec<_> = m.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v.truncate(n);
+    v
+}
+
+/// The most played titles, as (title, by, plays).
+fn plays<'a>(v: impl Iterator<Item = &'a View>, n: usize) -> Vec<(String, String, u32)> {
+    let mut m: HashMap<(&str, &str), u32> = HashMap::new();
+    for x in v {
+        *m.entry((&x.title, &x.by)).or_default() += 1;
+    }
+    let mut out: Vec<_> = m.into_iter().map(|((t, b), n)| (printable(t), printable(b), n)).filter(|x| !x.0.is_empty()).collect();
+    out.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    out.truncate(n);
+    out
+}
+
+/// Drops what the bundled typefaces can't draw (emoji, CJK, Arabic, ...).
+pub fn printable(s: &str) -> String {
+    let ok = |c: char| matches!(c as u32, 0x20..=0x7e | 0xa1..=0x17f | 0x400..=0x45f | 0x1ea0..=0x1ef9 | 0x2013..=0x2026);
+    s.chars().filter(|c| ok(*c)).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn words(comment: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "the", "a", "an", "and", "or", "but", "to", "of", "in", "on", "at", "for", "is", "are", "was", "it", "its",
+        "it's", "i", "im", "i'm", "you", "your", "he", "she", "they", "we", "my", "me", "this", "that", "with", "be",
+        "so", "as", "if", "not", "do", "have", "has", "had", "from", "by", "what", "who", "how", "when", "just", "his",
+        "her", "him", "them", "their", "there", "then", "than", "too", "can", "will", "would", "did", "does", "no",
+        "up", "out", "all", "one", "though", "where", "like", "about", "were", "been", "u", "s", "t", "sticker",
+    ];
+    printable(&comment.replace('’', "'"))
+        .to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .map(|w| w.trim_matches('\''))
+        .filter(|w| w.chars().count() > 1 && w.chars().count() <= 14 && !STOP.contains(w))
+        .filter(|w| !w.chars().all(|c| c.is_ascii_digit()))
+        .map(String::from)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PACE: Pace = Pace { gap: 300, last: 15 };
+
+    fn at(s: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap()
+    }
+
+    #[test]
+    fn sittings_split_on_long_gaps() {
+        let w = [
+            "2026-01-01 10:00:00", "2026-01-01 10:01:00", // 60 s + 15
+            "2026-01-01 12:00:00", "2026-01-01 12:04:00", "2026-01-01 12:05:00", // 300 s + 15
+            "2026-01-02 09:00:00", // 15
+        ]
+        .map(at);
+        let (total, binge) = sittings(&w, &PACE);
+        assert_eq!(total, 60 + 15 + 300 + 15 + 15);
+        assert_eq!(binge, w[2..5]);
+        assert_eq!(sittings(&[], &PACE), (0, vec![]));
+        assert_eq!(sittings(&w[..1], &PACE), (15, vec![w[0]]));
+    }
+
+    #[test]
+    fn periods_filter_and_default_year_skips_slivers() {
+        let mut d = Dataset::new(Platform::TikTok);
+        for day in 1..=28 {
+            d.activity.push(at(&format!("2025-02-{day:02} 20:00:00")));
+        }
+        d.activity.push(at("2026-01-01 00:10:00"));
+        let (ys, best) = years(&d);
+        assert_eq!(ys, [2025, 2026]);
+        assert!(best == Period::Year(2025));
+        let s = Stats::new(&d, best);
+        assert_eq!((s.total, s.streak, s.peak_hour()), (28, 28, 20));
+        assert_eq!(Stats::new(&d, Period::AllTime).total, 29);
+    }
+
+    #[test]
+    fn empty_year_does_not_panic() {
+        let s = Stats::new(&Dataset::new(Platform::Instagram), Period::Year(2026));
+        assert_eq!((s.total, s.per_day(), s.binge_seconds()), (0, 0, 0));
+    }
+
+    #[test]
+    fn text_is_cleaned() {
+        assert_eq!(printable("ramen 🍜 near  me"), "ramen near me");
+        assert_eq!(words("I'm CRYING 😭 the ending, crying"), ["crying", "ending", "crying"]);
+    }
+}

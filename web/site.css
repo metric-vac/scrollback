@@ -1,0 +1,147 @@
+@font-face { font-family: "Site"; src: url("site.ttf"); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: "TikTok Big"; src: url("tiktok-big.ttf"); font-display: swap; }
+@font-face { font-family: "Instagram Big"; src: url("instagram-big.ttf"); font-display: swap; }
+@font-face { font-family: "YouTube Big"; src: url("youtube-big.ttf"); font-display: swap; }
+
+:root {
+  --paper: #e4e6eb;
+  --ink: #0c0d10;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --accent: #fe2c55;
+}
+body[data-open="instagram"] { --accent: #d62976; }
+body[data-open="youtube"] { --accent: #e0002d; }
+
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body { background: var(--paper); color: var(--ink); font: 500 1.0625rem/1.45 "Site", system-ui, sans-serif; }
+button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
+
+#home { min-height: 100dvh; display: grid; grid-template: auto 1fr / minmax(0, 1fr); transition: opacity .3s; }
+.playing { overflow: hidden; }
+.playing #home { opacity: 0; }
+.playing .band::before { animation-play-state: paused; }
+
+header {
+  display: grid; grid-template-columns: 1.25fr 1fr; column-gap: 3rem; align-items: end;
+  padding: 1.5rem clamp(1.25rem, 3vw, 2.75rem) 2rem;
+}
+.brand { grid-column: 1 / -1; font-weight: 700; font-size: 1.125rem; margin-bottom: clamp(1.5rem, 6vh, 4rem); }
+h1 { font-size: clamp(2.3rem, 4.7vw, 4.6rem); line-height: .98; letter-spacing: -.035em; font-weight: 700; text-wrap: balance; }
+.intake { display: grid; gap: .9rem; justify-items: start; }
+.intake p { max-width: 30rem; min-height: 2.9em; }
+#status.error { color: #a3002b; }
+#choose {
+  background: var(--accent); color: #fff; font-weight: 700; font-size: 1.25rem;
+  padding: .85rem 1.6rem; border-radius: 10px; transition: background .5s, transform .2s var(--ease);
+}
+#choose:hover { transform: translateY(-2px); }
+#choose:active { transform: scale(.97); }
+#choose:disabled { opacity: .55; cursor: default; transform: none; }
+#choose:focus-visible { outline-color: var(--ink); }
+#progress { width: min(22rem, 100%); height: 6px; border-radius: 3px; background: #c6c9d1; overflow: hidden; }
+#progress[hidden] { display: none; }
+#progress span { display: block; height: 100%; background: var(--accent); transform-origin: left; transform: scaleX(0); transition: transform .25s linear; }
+
+/* Three doors. The open one has the room. */
+.bands { display: flex; min-height: 23rem; }
+.band {
+  position: relative; flex: 1 1 0; min-width: 0; overflow: hidden; color: #fff; isolation: isolate;
+  padding: 1.6rem clamp(1rem, 1.8vw, 1.75rem); transition: flex-grow .7s var(--ease);
+}
+.band:hover { flex-grow: 1.12; }
+[data-open="tiktok"] [data-platform="tiktok"],
+[data-open="instagram"] [data-platform="instagram"],
+[data-open="youtube"] [data-platform="youtube"] { flex-grow: 2.5; }
+.band h2 { font-size: clamp(2rem, 3.2vw, 3.8rem); line-height: 1; font-weight: 400; }
+.band h2 button { text-align: left; padding: 0; white-space: nowrap; transition: transform .5s var(--ease); }
+/* The whole closed band is the button. */
+.band h2 button[aria-expanded="false"]::after { content: ""; position: absolute; inset: 0; z-index: 1; }
+.band h2 button[aria-expanded="false"]:focus-visible { outline: none; }
+.band h2 button[aria-expanded="false"]:focus-visible::after { outline: 3px solid #fff; outline-offset: -8px; }
+.panel { width: 27rem; max-width: calc(100vw - 2.5rem); margin-top: 1.25rem; opacity: 0; visibility: hidden; transform: translateX(-1.5rem); transition: opacity .25s, transform .6s var(--ease), visibility 0s .25s; }
+[aria-expanded="true"] { cursor: default; }
+[data-open="tiktok"] #p-tiktok, [data-open="instagram"] #p-instagram, [data-open="youtube"] #p-youtube {
+  opacity: 1; visibility: visible; transform: none; transition: opacity .4s .2s, transform .7s .1s var(--ease), visibility 0s;
+}
+.panel ol { padding-left: 1.25rem; display: grid; gap: .5rem; }
+.panel li::marker { font-weight: 700; }
+.panel a { color: inherit; font-weight: 700; }
+.play {
+  margin-top: 1.4rem; background: #fff; color: #000; font-weight: 700; padding: .7rem 1.2rem; border-radius: 10px;
+  transition: transform .2s var(--ease);
+}
+.play:hover { transform: translateY(-2px); }
+.play:active { transform: scale(.97); }
+
+[data-platform="tiktok"] { background: #000; }
+[data-platform="tiktok"] h2 { font-family: "TikTok Big"; }
+[data-platform="tiktok"] h2 button { text-shadow: -.035em -.025em #25f4ee, .035em .025em #fe2c55; transition: text-shadow .4s var(--ease); }
+[data-platform="tiktok"]:hover h2 button { text-shadow: -.09em -.04em #25f4ee, .09em .04em #fe2c55; }
+[data-platform="tiktok"] .play { box-shadow: -4px -3px #25f4ee, 4px 3px #fe2c55; }
+
+[data-platform="instagram"] { background: #8a2fc0; }
+[data-platform="instagram"]::before {
+  content: ""; position: absolute; inset: -30%; z-index: -1;
+  background: radial-gradient(circle at 18% 88%, #ffb92e 0, #f0561d 22%, #d62976 48%, #8a2fc0 72%, #4f46cf 100%);
+  animation: drift 14s ease-in-out infinite alternate;
+}
+[data-platform="instagram"] h2 { font-family: "Instagram Big"; letter-spacing: -.02em; }
+@keyframes drift { to { transform: rotate(14deg) scale(1.12); } }
+
+[data-platform="youtube"] { background: #e0002d; }
+[data-platform="youtube"]::before {
+  content: ""; position: absolute; z-index: -1; width: 30rem; height: 30rem; right: -9rem; bottom: -13rem; background: #c90028;
+  clip-path: polygon(10% 0, 100% 50%, 10% 100%); animation: nudge 9s ease-in-out infinite alternate;
+}
+[data-platform="youtube"] h2 { font-family: "YouTube Big"; letter-spacing: -.01em; }
+@keyframes nudge { to { transform: translate(-2rem, -1.5rem) rotate(-7deg); } }
+
+#drop {
+  position: fixed; inset: 0; z-index: 5; display: grid; place-items: center; pointer-events: none; color: #fff;
+  background: rgb(0 0 0 / .78); font-size: clamp(2.4rem, 7vw, 6rem); font-weight: 700; letter-spacing: -.035em;
+  opacity: 0; transition: opacity .2s;
+}
+.dragging #drop { opacity: 1; }
+
+/* The chosen band grows over the page, then the canvas takes its place. */
+#wash { position: fixed; inset: 0; z-index: 6; visibility: hidden; }
+#wash[data-platform="tiktok"] { background: #000; }
+#wash[data-platform="instagram"] { background: radial-gradient(circle at 0 100%, #ffb92e 0, #f0561d 20%, #d62976 50%, #7a2bbe 100%); }
+#wash[data-platform="youtube"] { background: #0f0f0f; }
+
+#show { position: fixed; inset: 0; z-index: 7; background: #000; opacity: 0; visibility: hidden; transition: opacity .35s, visibility 0s .35s; }
+.playing #show { opacity: 1; visibility: visible; transition: opacity .35s; }
+#glcanvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none; }
+#close {
+  position: absolute; top: max(.9rem, env(safe-area-inset-top)); right: max(.4rem, env(safe-area-inset-right));
+  width: 44px; height: 44px; display: grid; place-items: center; color: #fff;
+}
+/* Pages behind it come in every colour, so it carries its own contrast. */
+#close::before { content: ""; position: absolute; inset: 5px; border-radius: 50%; background: rgb(0 0 0 / .42); }
+#close svg { position: relative; width: 18px; height: 18px; }
+/* Beside the stage there's room to hang it clear of the content. */
+@media (min-aspect-ratio: 3/4) { #close { top: 1.1rem; right: 1.2rem; } }
+#live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.noscript { position: fixed; inset: auto 0 0; padding: 1rem; background: #a3002b; color: #fff; }
+
+@media (max-width: 800px) {
+  header { grid-template-columns: 1fr; row-gap: 1.4rem; padding-bottom: 1.5rem; }
+  .brand { margin-bottom: 1.2rem; }
+  .intake p { min-height: 0; }
+  .bands { flex-direction: column; min-height: 0; }
+  .band { flex: 1 0 auto; padding: 1.2rem 1.25rem; display: grid; grid-template-rows: auto 0fr; align-content: start; transition: grid-template-rows .55s var(--ease), flex-grow .55s var(--ease); }
+  .band:hover { flex-grow: 1; }
+  .band h2 { font-size: 2.3rem; }
+  .panel { width: auto; min-height: 0; overflow: hidden; margin-top: 0; transform: none; padding: 0 5px; margin-inline: -5px; }
+  .panel ol { margin-top: 1rem; }
+  .play { margin-bottom: 8px; }
+  [data-open="tiktok"] [data-platform="tiktok"],
+  [data-open="instagram"] [data-platform="instagram"],
+  [data-open="youtube"] [data-platform="youtube"] { grid-template-rows: auto 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation: none !important; transition-duration: .01ms !important; transition-delay: 0s !important; }
+}

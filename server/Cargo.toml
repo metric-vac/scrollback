@@ -1,0 +1,12 @@
+[package]
+name = "scrollback"
+version = "0.1.0"
+edition = "2024"
+description = "Serves the Scrollback website from a single binary"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+
+[build-dependencies]
+brotli = "8"

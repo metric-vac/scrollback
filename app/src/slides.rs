@@ -1,0 +1,1347 @@
+//! One full-screen page per stat. Pages are laid out on a 390-wide stage; the
+//! body is designed for a 693-tall one and centred when there's more room.
+
+use crate::gfx::{Align::*, Face::*, *};
+use crate::data::Platform;
+use crate::gfx::{BLACK, RED, WHITE};
+use crate::stats::{Kind, Period, Stats};
+use chrono::{Datelike, NaiveDate};
+use macroquad::prelude::*;
+use std::f32::consts::{PI, TAU};
+
+const L: f32 = 24.0;
+const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const MONTHS: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
+    "December",
+];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Slide {
+    Intro,
+    Total,
+    Time,
+    Clock,
+    Weekday,
+    Calendar,
+    Binge,
+    Likes,
+    Creators,
+    Rewatch,
+    Songs,
+    Searches,
+    Comments,
+    Chats,
+    Posts,
+    Type,
+    Summary,
+}
+
+pub enum Act {
+    Period(Period),
+    /// Throw hearts from this body position.
+    Hearts(Vec2),
+    /// Pull the colours apart for a moment.
+    Kick,
+    Save,
+    Replay,
+}
+
+/// Pointer as a page sees it, in body coordinates.
+#[derive(Clone, Copy)]
+pub struct Pointer {
+    pub p: Vec2,
+    /// Over this page at all.
+    pub over: bool,
+    /// Held down, after this page claimed the press.
+    pub grab: bool,
+    pub tap: bool,
+    pub dt: f32,
+}
+
+struct Bubble {
+    p: Vec2,
+    prev: Vec2,
+    r: f32,
+    held: bool,
+}
+
+pub struct Page {
+    pub slide: Slide,
+    pub platform: Platform,
+    /// Seconds on screen; restarts each time the page comes back.
+    pub age: f32,
+    pub liked: bool,
+    /// The viewer has started playing with this page, so it shouldn't move on by itself.
+    pub engaged: bool,
+    pick: Option<usize>,
+    pick_age: f32,
+    a: f32,
+    b: f32,
+    bubbles: Vec<Bubble>,
+}
+
+pub fn build(s: &Stats) -> Vec<Page> {
+    use Slide::*;
+    let ig = s.platform == Platform::Instagram;
+    let show = [
+        (Intro, true),
+        (Total, s.total > 0),
+        (Creators, s.top_creators.len() >= 3),
+        (Time, s.seconds > 3600),
+        (Clock, s.total > 0),
+        (Weekday, s.total >= 20),
+        (Calendar, s.total > 0),
+        (Binge, s.binge_seconds() >= 600),
+        (Rewatch, s.rewatch.is_some()),
+        (Songs, s.top_songs.len() >= 3),
+        (Likes, s.likes > 0 && !ig),
+        (Searches, s.top_searches.len() >= 2),
+        (Comments, s.top_words.len() >= 2),
+        (Chats, !s.top_chats.is_empty()),
+        (Posts, s.posts + s.stories + s.shares + s.followers > 0),
+        (Type, s.total >= 50),
+        (Summary, true),
+    ];
+    show.iter().filter(|x| x.1).map(|x| Page::new(x.0, s.platform)).collect()
+}
+
+fn human(secs: i64) -> String {
+    match (secs / 3600, secs % 3600 / 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+fn hours_text(h: f32) -> String {
+    if h < 10.0 { format!("{h:.1}") } else { commas(h.round() as u64) }
+}
+
+/// Estimated share of waking time (16 h a day) over the days the history spans.
+fn waking_share(s: &Stats) -> f32 {
+    (s.est_hours() / (16.0 * s.span_days.max(1) as f32)).min(1.0)
+}
+
+/// Distance from a big number's baseline to its label's, clearing any comma.
+fn under(number: &str, size: f32) -> f32 {
+    if number.contains(',') { 24.0 + size * 0.22 } else { 38.0 }
+}
+
+fn one_in(s: &Stats) -> usize {
+    (s.total as f32 / s.likes.max(1) as f32).round().max(1.0) as usize
+}
+
+/// What the clock, weekday and calendar count on this platform.
+fn unit(p: Platform) -> &'static str {
+    if p == Platform::Instagram { "moment" } else { "video" }
+}
+
+/// The colour that marks the winner, and buttons.
+pub fn accent(p: Platform) -> Color {
+    [RED, hex(0xD62976), YT_RED][p as usize]
+}
+
+impl Page {
+    pub fn new(slide: Slide, platform: Platform) -> Page {
+        Page { slide, platform, engaged: false, age: 0.0, liked: false, pick: None, pick_age: 0.0, a: 0.0, b: 0.0, bubbles: vec![] }
+    }
+
+    pub fn restart(&mut self) {
+        // A guess or a flipped card stays as the viewer left it.
+        let keep = matches!(self.slide, Slide::Weekday | Slide::Type) && self.pick.is_some();
+        let (pick, a) = if keep { (self.pick, self.a) } else { (None, 0.0) };
+        *self = Page { liked: self.liked, pick, a, pick_age: 9.0, engaged: keep, ..Page::new(self.slide, self.platform) };
+    }
+
+    pub fn theme(&self) -> Theme {
+        use Slide::*;
+        let t = |bg, a, b, overlap, ink, ghosts| Theme { bg, a, b, overlap, ink, ghosts, tuck: Vec2::ZERO };
+        match self.platform {
+            Platform::TikTok => {
+                let red = t(RED, hex(0xE6143F), hex(0xFF4A6D), hex(0xF21F4A), WHITE, [BLACK, CYAN]);
+                let cyan = t(CYAN, hex(0x0FDDD7), hex(0x74FAF6), hex(0x43F3EE), BLACK, [RED, WHITE]);
+                let white = t(WHITE, hex(0xDDFBFA), hex(0xFFE3E9), hex(0xF3EEF6), BLACK, [CYAN, RED]);
+                let dark = t(INK, hex(0x1F2233), hex(0x0E0F17), hex(0x191B28), WHITE, [CYAN, RED]);
+                let black = t(BLACK, hex(0x0C1C1E), hex(0x1F0A10), hex(0x17171C), WHITE, [CYAN, RED]);
+                let logo = Theme { tuck: vec2(34.0, 44.0), ..t(BLACK, CYAN, RED, WHITE, WHITE, [CYAN, RED]) };
+                match self.slide {
+                    Intro | Summary => logo,
+                    Total | Binge | Chats | Rewatch => red,
+                    Time | Searches | Type | Creators => cyan,
+                    Weekday | Likes | Posts | Songs => white,
+                    Clock | Comments => dark,
+                    Calendar => black,
+                }
+            }
+            // bg is the far corner; overlap, b and a lead up to it from the near one.
+            Platform::Instagram => {
+                let g = |far, a, b, near| t(far, a, b, near, WHITE, [WHITE, WHITE]);
+                let sunset = g(hex(0x7A2BBE), hex(0xD62976), hex(0xF0561D), hex(0xFFB92E));
+                let dusk = g(hex(0x3F3BC4), hex(0x8A2FC0), hex(0xC92A86), hex(0xF5713D));
+                let rose = g(hex(0xB3257F), hex(0xDB2B62), hex(0xEE5A2A), hex(0xFFC23F));
+                let night = g(hex(0x000000), hex(0x08040C), hex(0x5A1456), hex(0xD62976));
+                let paper = t(WHITE, hex(0xFFF3F7), hex(0xFFD9E4), hex(0xFFD08A), BLACK, [BLACK, BLACK]);
+                match self.slide {
+                    Intro | Summary => sunset,
+                    Total | Searches | Posts => dusk,
+                    Creators | Calendar | Songs => night,
+                    Weekday | Comments | Time => paper,
+                    Clock | Chats | Binge => sunset,
+                    Likes | Type | Rewatch => rose,
+                }
+            }
+            Platform::YouTube => {
+                let dark = t(YT_INK, hex(0x1B1B1B), hex(0x191919), hex(0x232323), WHITE, [WHITE, WHITE]);
+                let red = t(YT_RED, hex(0xE8002E), hex(0xE8002E), hex(0xF30030), WHITE, [WHITE, WHITE]);
+                let white = t(WHITE, hex(0xF2F2F2), hex(0xF2F2F2), hex(0xE9E9E9), YT_INK, [BLACK, BLACK]);
+                match self.slide {
+                    Total | Binge | Songs => red,
+                    Creators | Weekday | Searches | Posts | Likes => white,
+                    _ => dark,
+                }
+            }
+        }
+    }
+
+    /// The note under the account name, TikTok-caption style.
+    pub fn caption(&self, s: &Stats) -> String {
+        use Slide::*;
+        let gap = crate::stats::Pace::of(s.platform).gap / 60;
+        match self.slide {
+            Intro | Summary => String::new(),
+            Total if s.platform == Platform::Instagram => "Likes, comments, messages you sent, posts and stories.".into(),
+            Total => "Counted from your watch history. Tap to send the feed flying.".into(),
+            Time => format!(
+                "Estimated from the gaps between videos. The water line is your share of waking hours: {:.0}%.",
+                (waking_share(s) * 100.0).max(1.0)
+            ),
+            Clock => "Drag around the dial to check any hour.".into(),
+            Weekday if self.pick.is_none() => "Tap your guess.".into(),
+            Weekday => "Totals for each day of the week.".into(),
+            Calendar => format!("Brighter days had more {}s. Hover or tap to read one.", unit(s.platform)),
+            Binge => format!("A sitting ends after {gap} minutes without a new video. Drag the marker to replay it."),
+            Likes => "Tap anywhere to hand out a few more.".into(),
+            Creators if s.platform == Platform::Instagram => "By likes you gave their posts and stories. Tap one.".into(),
+            Creators => "By videos watched. Tap one to see its share.".into(),
+            Rewatch => "Plays counted across your watch history.".into(),
+            Songs => "From YouTube Music.".into(),
+            Searches => "Bigger bubbles came up more often. Throw them around.".into(),
+            Comments => "Your most used words, with filler like \"the\" left out.".into(),
+            Chats => "Messages in both directions.".into(),
+            Posts if s.platform == Platform::Instagram => "Counted from your posts, stories and followers files.".into(),
+            Posts => "Likes are the totals at the time of your export.".into(),
+            Type => "Based on the habit that stands out most in your data.".into(),
+        }
+    }
+
+    /// One sentence for people who can't see the canvas.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn describe(&self, s: &Stats) -> String {
+        use Slide::*;
+        let n = |x: usize| commas(x as u64);
+        let list = |v: &[(String, u32)]| v.iter().map(|(a, b)| format!("{a}, {b}")).collect::<Vec<_>>().join("; ");
+        match self.slide {
+            Intro => format!("Your {} on {}.", s.period.label(), s.platform.name()),
+            Total if s.platform == Platform::Instagram => format!("You tapped, typed or posted {} times.", n(s.total)),
+            Total => format!("You watched {}, about {} a day.", plural(s.total, "video"), n(s.per_day())),
+            Time => format!("That took about {} hours.", hours_text(s.est_hours())),
+            Clock => format!("Your busiest hour is {}.", hour_name(s.peak_hour())),
+            Weekday => format!("Your busiest day is {}.", DAYS[s.peak_weekday()]),
+            Calendar => "A calendar of your year, day by day.".into(),
+            Binge => format!("Your longest sitting lasted {}, {}.", human(s.binge_seconds()), plural(s.binge.len(), "video")),
+            Likes => format!("You gave {}.", plural(s.likes, "like")),
+            Creators => format!("Your favourites: {}.", list(&s.top_creators)),
+            Rewatch => s.rewatch.as_ref().map_or(String::new(), |r| format!("You played {} by {} {} times.", r.0, r.1, r.2)),
+            Songs => format!("Your top song was {} by {}.", s.top_songs[0].0, s.top_songs[0].1),
+            Searches => format!("Your top searches: {}.", list(&s.top_searches)),
+            Comments => format!("Your most used words in comments: {}.", list(&s.top_words)),
+            Chats => format!("The people you messaged most: {}.", list(&s.top_chats)),
+            Posts => format!("{}, {}, {}.", plural(s.posts, "post"), plural(s.followers, "new follower"), plural(s.shares, "share")),
+            Type => format!("Your scroll type: {}. {}", s.kind.name(s.platform).join(" "), reason(s)),
+            Summary => "The whole year on one card. Press S to save it.".into(),
+        }
+    }
+
+    /// Should the story wait here until the viewer does something?
+    pub fn waits(&self) -> bool {
+        matches!(self.slide, Slide::Weekday | Slide::Type) && self.pick.is_none()
+    }
+
+    /// Does a tap here do something on the page, rather than turn it?
+    pub fn consumes(&self, p: Vec2, s: &Stats, years: usize) -> bool {
+        let stage = (0.0..W).contains(&p.x);
+        let middle = (60.0..W - 60.0).contains(&p.x);
+        match self.slide {
+            Slide::Intro => years > 1 && stage && (CHIP_Y - 6.0..CHIP_Y + 40.0).contains(&p.y),
+            Slide::Total => s.platform != Platform::Instagram && middle,
+            Slide::Time => middle,
+            Slide::Likes => middle,
+            Slide::Clock => p.distance(DIAL) < 178.0,
+            Slide::Weekday => self.pick.is_none() && stage && (168.0..540.0).contains(&p.y),
+            Slide::Calendar => self.claims_across(p) && stage,
+            Slide::Type => self.pick.is_none() && stage && (110.0..540.0).contains(&p.y),
+            Slide::Creators => self.creator_at(p, s).is_some(),
+            Slide::Summary => stage && (580.0..642.0).contains(&p.y),
+            _ => self.claims(p),
+        }
+    }
+
+    /// Should a press here belong to the page instead of scrolling the feed?
+    pub fn claims(&self, p: Vec2) -> bool {
+        match self.slide {
+            Slide::Clock => (60.0..178.0).contains(&p.distance(DIAL)),
+            Slide::Binge => p.x < 330.0 && (TRACK.0 - 20.0..TRACK.1 + 20.0).contains(&p.y),
+            Slide::Searches => self.bubbles.iter().any(|b| b.p.distance(p) < b.r),
+            _ => false,
+        }
+    }
+    /// Should a drag across the direction of travel belong to the page here?
+    pub fn claims_across(&self, p: Vec2) -> bool {
+        self.slide == Slide::Calendar && (GRID_Y..GRID_Y + 12.0 * ROW).contains(&p.y)
+    }
+
+    /// Fills in the interactive answers.
+    pub fn answer(&mut self, s: &Stats) {
+        match self.slide {
+            Slide::Weekday if self.pick.is_none() => self.pick = Some(s.peak_weekday()),
+            Slide::Type if self.pick.is_none() => self.pick = Some(1),
+            _ => {}
+        }
+    }
+
+    fn choose(&mut self, i: usize) {
+        self.pick = Some(i);
+        self.pick_age = 0.0;
+    }
+
+    /// Advances and draws the page body. `clean` hides controls for saved images.
+    pub fn body(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, years: &[i32], clean: bool) -> Option<Act> {
+        self.pick_age += ptr.dt;
+        let t = self.theme();
+        match self.slide {
+            Slide::Intro => self.intro(c, s, ptr, years, clean),
+            Slide::Total => self.total(c, s, ptr, &t),
+            Slide::Creators => self.creators(c, s, ptr, &t),
+            Slide::Rewatch => self.rewatch(c, s, &t),
+            Slide::Songs => self.songs(c, s, &t),
+            Slide::Time => self.time(c, s, ptr, clean, &t),
+            Slide::Clock => self.clock(c, s, ptr, &t),
+            Slide::Weekday => self.weekday(c, s, ptr, &t),
+            Slide::Calendar => self.calendar(c, s, ptr, &t),
+            Slide::Binge => self.binge(c, s, ptr, &t),
+            Slide::Likes => self.likes(c, s, ptr, &t),
+            Slide::Searches => self.searches(c, s, ptr, &t),
+            Slide::Comments => self.comments(c, s, &t),
+            Slide::Chats => self.chats(c, s, &t),
+            Slide::Posts => self.posts(c, s, &t),
+            Slide::Type => self.kind(c, s, ptr, &t),
+            Slide::Summary => self.summary(c, s, ptr, clean),
+        }
+    }
+
+    fn intro(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, years: &[i32], clean: bool) -> Option<Act> {
+        let age = self.age;
+        let label = s.period.label();
+        let lines = match s.period {
+            Period::Year(_) => [label[..2].to_string(), label[2..].to_string()],
+            Period::AllTime => ["All".into(), "time".into()],
+        };
+        let who = if s.name.is_empty() { format!("Your {},", s.platform.name()) } else { format!("@{}", s.name) };
+        c.para(&who, L, 118.0, c.fit(&who, Bold, 300.0, 28.0), Bold, Left, 340.0, WHITE, age - 0.1);
+
+        let on_yt = c.platform == Platform::YouTube;
+        let room = if on_yt { W - 2.0 * L - 48.0 } else { W - 2.0 * L };
+        let size = lines.iter().map(|l| c.fit(l, Big, room, 225.0)).fold(f32::MAX, f32::min).min([225.0, 196.0, 176.0][c.platform as usize]);
+        let line = size * 0.80;
+        if on_yt {
+            // The year as a video: thumbnail, play button, progress.
+            let k = expo(prog(age, 0.05, 0.9));
+            let box_h = line * 2.0 + 46.0;
+            let (x, y) = (L + c.lean.x * 3.0, 138.0 + (1.0 - k) * 60.0);
+            c.rrect(x, y, W - 2.0 * L, box_h, 22.0, fade(YT_RED, k));
+            let tri = vec2(W - L - 52.0, y + box_h - 56.0) + c.lean * 6.0;
+            c.circle(tri.x, tri.y, 34.0 * pop(prog(age, 0.7, 0.8)), WHITE);
+            c.play(tri.x, tri.y, 15.0 * pop(prog(age, 0.8, 0.8)), YT_RED);
+            c.rrect(x + 22.0, y + box_h - 14.0, W - 2.0 * L - 44.0, 4.0, 2.0, fade(BLACK, 0.3 * k));
+            c.rrect(x + 22.0, y + box_h - 14.0, (W - 2.0 * L - 44.0) * smooth(prog(age, 0.8, 2.2)), 4.0, 2.0, WHITE);
+        }
+        for (i, l) in lines.iter().enumerate() {
+            let a = age - 0.15 - i as f32 * 0.12;
+            let k = expo(prog(a, 0.0, 1.1));
+            if k <= 0.0 {
+                continue;
+            }
+            let y = 138.0 + line * (i + 1) as f32 + if on_yt { 14.0 } else { 0.0 };
+            let x = L - size * 0.03;
+            match c.platform {
+                // The digits never quite settle into register: the split follows the pointer.
+                Platform::TikTok => {
+                    let d = vec2(5.0, 3.5) + c.lean * 8.0 + vec2((1.0 - k) * 120.0, 0.0);
+                    c.text(l, x - d.x, y - d.y, size, Big, Left, CYAN);
+                    c.text(l, x + d.x, y + d.y, size, Big, Left, RED);
+                    c.text(l, x, y, size, Big, Left, fade(WHITE, prog(k, 0.3, 0.5)));
+                }
+                // Stickers that bob on their own and lean away from the pointer.
+                Platform::Instagram => {
+                    let mut x = x;
+                    for (j, ch) in l.chars().enumerate() {
+                        let ch = ch.to_string();
+                        let a = a - j as f32 * 0.09;
+                        let bob = (c.time * 1.5 + (i * 2 + j) as f32 * 1.3).sin() * 3.0;
+                        let z = pop(prog(a, 0.0, 0.9));
+                        let at = vec2(x, y + bob) - c.lean * (3.0 + j as f32 * 2.0);
+                        c.text_scaled(&ch, at.x + 5.0, at.y + 7.0, size, Big, Left, fade(hex(0x5B1A8F), 0.45 * z), z);
+                        c.text_scaled(&ch, at.x, at.y, size, Big, Left, fade(WHITE, prog(a, 0.0, 0.1)), z);
+                        x += c.width(&ch, size, Big);
+                    }
+                }
+                Platform::YouTube => c.reveal(l, x + 22.0, y, size, Big, Left, &Theme { bg: YT_RED, ..self.theme() }, a - 0.2),
+            }
+        }
+        // Chips sit at a fixed height, so the copy hangs from them.
+        let y = CHIP_Y - 50.0;
+        let sum = match s.platform {
+            Platform::TikTok => "Everything you watched, liked and looked up.",
+            Platform::Instagram => "Everything you liked, sent and shared.",
+            Platform::YouTube => "Everything you watched, replayed and looked up.",
+        };
+        c.para(sum, L, y, 20.0, Bold, Left, 300.0, WHITE, age - 0.6);
+
+        if clean {
+            return None;
+        }
+        // Period chips, only when there's a choice to make.
+        if years.len() > 1 {
+            let mut x = L;
+            let recent = years.iter().rev().take(4).map(|y| Period::Year(*y));
+            for (i, p) in recent.chain([Period::AllTime]).enumerate() {
+                let k = expo(prog(age, 0.8 + i as f32 * 0.06, 0.6));
+                let name = p.label();
+                let w = c.width(&name, 15.0, Bold) + 24.0;
+                let (cy, on) = (CHIP_Y, p == s.period);
+                let hot = ptr.over && Rect::new(x, cy, w, 34.0).contains(ptr.p);
+                let fill = if on { WHITE } else if hot { fade(BLACK, 0.75) } else { fade(BLACK, 0.5) };
+                let fill = if !on && c.platform != Platform::Instagram { if hot { hex(0x4A4A52) } else { hex(0x2B2B31) } } else { fill };
+                c.rrect(x, cy, w, 34.0, 8.0, fade(fill, k));
+                c.text(&name, x + 12.0, cy + 22.5, 15.0, Bold, Left, fade(if on { BLACK } else { WHITE }, k));
+                if hot && ptr.tap && !on {
+                    return Some(Act::Period(p));
+                }
+                x += w + 8.0;
+            }
+        }
+        if c.platform == Platform::TikTok {
+            let k = prog(age, 1.6, 0.6);
+            let bob = (age * 3.2).sin().max(-0.2) * 6.0;
+            let (x, y) = (W / 2.0, 640.0 - bob);
+            c.stroke(vec2(x - 11.0, y), vec2(x, y - 10.0), 4.0, fade(WHITE, k));
+            c.stroke(vec2(x, y - 10.0), vec2(x + 11.0, y), 4.0, fade(WHITE, k));
+            c.text("Swipe up", x, 666.0, 16.0, Bold, Center, fade(WHITE, k));
+        } else if c.platform == Platform::Instagram {
+            c.text("Tap to start, hold to pause", W / 2.0, 666.0, 16.0, Bold, Center, fade(WHITE, prog(age, 1.6, 0.6)));
+        }
+        None
+    }
+
+    fn total(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, t: &Theme) -> Option<Act> {
+        // A feed seen from far away. `a` is its speed, `b` how far it has run.
+        if self.age <= ptr.dt {
+            self.a = 3200.0;
+        }
+        if ptr.tap {
+            self.a += 2600.0;
+        }
+        approach(&mut self.a, 34.0, 1.7, ptr.dt);
+        self.b += self.a * ptr.dt;
+        let (cw, ch, gap) = match c.platform {
+            Platform::TikTok => (118.0, 208.0, 12.0),
+            Platform::Instagram => (127.0, 159.0, 3.0),
+            Platform::YouTube => (186.0, 105.0, 12.0),
+        };
+        let pitch = ch + gap;
+        let stretch = (self.a / 3200.0).min(1.0);
+        for col in -3i32..6 {
+            let run = self.b * (0.8 + 0.17 * (col.rem_euclid(3)) as f32) + col as f32 * 83.0;
+            let first = (run / pitch).floor() as i32;
+            for row in 0..(c.h / pitch) as i32 + 3 {
+                let y = (row as f32 - 0.5) * pitch - (run - first as f32 * pitch) - 100.0;
+                let x = -6.0 + col as f32 * (cw + gap);
+                let id = (first + row + col).rem_euclid(3) as usize;
+                let (y, h) = (y - stretch * 30.0, ch + stretch * 60.0);
+                match c.platform {
+                    Platform::TikTok => c.rrect(x, y, cw, h, 12.0, hex([0xE6143F, 0xEE1D48, 0xDC0F38][id])),
+                    Platform::Instagram => c.rrect(x, y, cw, h, 0.0, fade(BLACK, [0.07, 0.13, 0.19][id])),
+                    Platform::YouTube => {
+                        c.rrect(x, y, cw, h, 10.0, hex([0xD6002B, 0xE0002D, 0xCB0029][id]));
+                        let seen = 0.25 + 0.7 * ((first + row) as f32 * 0.37 + col as f32 * 0.61).rem_euclid(1.0);
+                        c.rrect(x + 8.0, y + h - 9.0, (cw - 16.0) * seen, 3.0, 1.5, hex(0xA80022));
+                    }
+                }
+            }
+        }
+        let age = self.age;
+        let gram = c.platform == Platform::Instagram;
+        c.reveal(if gram { "You showed up" } else { "You watched" }, L, 206.0, 30.0, Bold, Left, t, age - 0.1);
+        let total = commas(s.total as u64);
+        let size = c.fit(&total, Big, W - 2.0 * L, 130.0);
+        let k = expo(prog(age, 0.2, 2.2));
+        let now = commas((s.total as f32 * k).round() as u64);
+        let y = 222.0 + size * 0.74;
+        let d = (self.a - 34.0).max(0.0) / 3200.0 * 26.0;
+        if d > 0.3 {
+            c.text(&now, L, y - d, size, Big, Left, fade(t.ghosts[0], 0.6));
+            c.text(&now, L, y + d, size, Big, Left, fade(t.ghosts[1], 0.6));
+        }
+        c.text(&now, L, y, size, Big, Left, fade(WHITE, prog(age, 0.15, 0.2)));
+        let what = if gram { "times" } else if s.total == 1 { "video" } else { "videos" };
+        c.reveal(what, L, y + under(&total, size), 30.0, Bold, Left, t, age - 0.3);
+        let day = if c.platform == Platform::YouTube { "you pressed play" } else { "you opened the app" };
+        let mut line = format!("That's {} a day on the {} {day}.", commas(s.per_day() as u64), plural(s.active_days, "day"));
+        if s.streak > 2 {
+            line += &format!(" Your longest run was {} in a row.", plural(s.streak, "day"));
+        }
+        c.para(&line, L, y + under(&total, size) + 46.0, 20.0, Bold, Left, 300.0, WHITE, age - 1.2);
+        None
+    }
+
+    fn time(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, clean: bool, t: &Theme) -> Option<Act> {
+        let (age, h) = (self.age, s.est_hours());
+        let top = c.shifted(-(c.h - MIN_H) / 2.0);
+        let rise = smooth(prog(age, 0.0, 1.6));
+        // Splashes when tapped.
+        let amp = 4.0 + 12.0 * (-self.pick_age * 1.6).exp() + (1.0 - rise) * 14.0;
+        let level = c.h * (1.0 - waking_share(s) * rise);
+        let water = if c.platform == Platform::YouTube { YT_RED } else { WHITE };
+        top.liquid(level - 6.0, amp, c.time * 1.5 + 1.3, fade(water, 0.45), screen_width());
+        top.liquid(level, amp, c.time * 2.0, water, screen_width());
+
+        c.reveal("That took you about", L, 100.0, 30.0, Bold, Left, t, age - 0.1);
+        let total = hours_text(h);
+        let size = c.fit(&total, Big, W - 2.0 * L, 150.0);
+        let y = 116.0 + size * 0.74;
+        c.reveal(&hours_text(h * expo(prog(age, 0.2, 1.8))), L, y, size, Big, Left, t, age - 0.2);
+        c.reveal("hours", L, y + under(&total, size), 30.0, Bold, Left, t, age - 0.35);
+
+        let options: Vec<(f32, &str)> = [
+            (h / 24.0, "full days with no sleep"),
+            (h / 3.23, "viewings of Titanic, back to back"),
+            (h / 14.0, "flights from New York to Tokyo"),
+            (h / 40.0, "weeks of a full-time job"),
+            (h / 4.5, "marathons at an average pace"),
+            (if s.platform == Platform::TikTok { s.total as f32 * 0.00007 } else { 0.0 }, "kilometres of thumb travel, at 7 cm a swipe"),
+        ]
+        .into_iter()
+        .filter(|o| o.0 >= 1.05)
+        .collect();
+        if options.is_empty() || age < 1.5 {
+            return None;
+        }
+        if self.pick.is_none() {
+            self.choose(0);
+        } else if ptr.tap {
+            self.choose((self.pick.unwrap() + 1) % options.len());
+        }
+        let i = self.pick.unwrap() % options.len();
+        let (n, what) = options[i];
+        let y = y + under(&total, size) + 92.0;
+        c.reveal(&hours_text(n), L, y, 64.0, Big, Left, t, self.pick_age);
+        c.para(what, L, y + 32.0, 22.0, Bold, Left, 300.0, t.ink, self.pick_age - 0.08);
+        if !clean && options.len() > 1 {
+            for j in 0..options.len() {
+                c.circle(L + 4.0 + j as f32 * 14.0, y + 92.0, 4.0, fade(t.ink, if i == j { 1.0 } else { 0.3 }));
+            }
+            c.text("Tap for another", L + 12.0 + options.len() as f32 * 14.0, y + 97.0, 15.0, Bold, Left, t.ink);
+        }
+        None
+    }
+
+    fn clock(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, t: &Theme) -> Option<Act> {
+        let (age, peak) = (self.age, s.peak_hour());
+        let d = ptr.p - DIAL;
+        if ptr.grab || (ptr.tap && self.claims(ptr.p)) {
+            let h = ((d.y.atan2(d.x) / TAU + 0.25).rem_euclid(1.0) * 24.0).round() as usize % 24;
+            if self.pick != Some(h) {
+                self.choose(h);
+            }
+        }
+        let sel = self.pick.unwrap_or(peak);
+        c.reveal("Your hour is", L, 92.0, 30.0, Bold, Left, t, age - 0.1);
+        c.reveal(&hour_name(peak), L, 148.0, 58.0, Big, Left, t, age - 0.2);
+
+        let max = s.hours[peak].max(1) as f32;
+        // `a` chases the selection the short way round the dial.
+        if age <= ptr.dt {
+            self.a = sel as f32 - 10.0;
+        }
+        let gap = (sel as f32 - self.a + 12.0).rem_euclid(24.0) - 12.0;
+        self.a += gap * (1.0 - (-14.0 * ptr.dt).exp());
+        for h in 0..24 {
+            let dir = Vec2::from_angle((h as f32 / 24.0 - 0.25) * TAU);
+            let k = pop(prog(age, 0.35 + h as f32 * 0.025, 0.9));
+            let near = (1.0 - ((h as f32 - self.a + 12.0).rem_euclid(24.0) - 12.0).abs()).max(0.0);
+            let len = (4.0 + 66.0 * s.hours[h] as f32 / max) * k + near * 5.0;
+            let (best, hot, idle) = match c.platform {
+                Platform::TikTok => (RED, CYAN, hex(0x6B7086)),
+                Platform::Instagram => (hex(0xFFD35C), WHITE, hex(0xE79AC4)),
+                Platform::YouTube => (YT_RED, WHITE, hex(0x717171)),
+            };
+            let base = if h == peak { best } else { idle };
+            c.stroke(DIAL + dir * 72.0, DIAL + dir * (72.0 + len), 11.0 + near * 3.0, fade(mix(base, if h == peak { best } else { hot }, near), k));
+        }
+        for (h, name, dx, dy) in [(0, "midnight", 0.0, -154.0), (6, "6 am", 164.0, 5.0), (12, "noon", 0.0, 164.0), (18, "6 pm", -164.0, 5.0)] {
+            c.text(name, DIAL.x + dx, DIAL.y + dy, 13.0, Bold, Center, fade(WHITE, 0.8 * prog(age, 0.6 + h as f32 * 0.02, 0.4)));
+        }
+        let k = prog(age, 0.7, 0.4);
+        c.text(&hour_name(sel), DIAL.x, DIAL.y - 2.0, 22.0, Bold, Center, fade(WHITE, k));
+        c.text(&plural(s.hours[sel] as usize, unit(c.platform)), DIAL.x, DIAL.y + 20.0, 14.0, Bold, Center, fade(WHITE, 0.75 * k));
+        let night = (s.night_share() * 100.0).round();
+        let line = if night >= 1.0 {
+            format!("{night:.0}% of your {}s came between midnight and 5 am.", unit(c.platform))
+        } else {
+            "You were almost never on between midnight and 5 am.".into()
+        };
+        c.para(&line, L, 544.0, 18.0, Bold, Left, 300.0, WHITE, age - 1.0);
+        None
+    }
+
+    fn weekday(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, t: &Theme) -> Option<Act> {
+        let (age, peak) = (self.age, s.peak_weekday());
+        let title = match self.pick {
+            None => match c.platform {
+                Platform::TikTok => "Which day do you scroll the most?",
+                Platform::Instagram => "Which day are you on Instagram most?",
+                Platform::YouTube => "Which day do you watch the most?",
+            }
+            .to_string(),
+            Some(g) if g == peak => format!("{}. You know yourself.", DAYS[peak]),
+            Some(g) => format!("It's {}, not {}.", DAYS[peak], DAYS[g]),
+        };
+        let title_age = if self.pick.is_some() { self.pick_age } else { age - 0.1 };
+        for (i, l) in c.wrap(&title, 36.0, Bold, 330.0).iter().enumerate() {
+            c.reveal(l, L, 92.0 + i as f32 * 42.0, 36.0, Bold, Left, t, title_age - i as f32 * 0.08);
+        }
+        let max = s.weekdays[peak].max(1) as f32;
+        let mut act = None;
+        for (i, day) in DAYS.iter().enumerate() {
+            let y = 168.0 + i as f32 * 53.0;
+            let k = expo(prog(age, 0.25 + i as f32 * 0.05, 0.7));
+            let full = 308.0;
+            let hot = ptr.over && Rect::new(L, y, full, 45.0).contains(ptr.p);
+            let idle = if hot && self.pick.is_none() { hex(0xD3D5DC) } else { hex(0xE9EAEE) };
+            c.rrect(L - (1.0 - k) * 60.0, y, full, 45.0, 10.0, fade(idle, k));
+            if self.pick.is_some() {
+                let g = pop(prog(self.pick_age, 0.1 + i as f32 * 0.04, 0.9));
+                let w = (full * s.weekdays[i] as f32 / max * g).min(full + 8.0);
+                c.rrect(L, y, w, 45.0, 10.0, if i == peak { accent(c.platform) } else { hex([0xBDF6F4, 0xFFCFDF, 0xD2D2D2][c.platform as usize]) });
+                let n = commas((s.weekdays[i] as f32 * expo(prog(self.pick_age, 0.1, 1.0))) as u64);
+                let on_red = i == peak && g > 0.9;
+                c.text(&n, L + full - 14.0, y + 29.0, 18.0, Bold, Right, if on_red { WHITE } else { BLACK });
+                if self.pick == Some(i) && i != peak {
+                    let x = L + 14.0 + c.width(day, 20.0, Bold) + 12.0;
+                    c.text("your guess", x, y + 29.0, 14.0, Bold, Left, hex(0x55585F));
+                }
+            } else if hot && ptr.tap {
+                self.choose(i);
+                act = Some(Act::Kick);
+            }
+            let ink = if self.pick.is_some() && i == peak { WHITE } else { BLACK };
+            c.text(day, L + 14.0 - (1.0 - k) * 60.0, y + 29.5, 20.0, Bold, Left, fade(ink, k));
+        }
+        act
+    }
+
+    fn calendar(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, t: &Theme) -> Option<Act> {
+        let age = self.age;
+        c.reveal("Day by day", L, 92.0, 36.0, Bold, Left, t, age - 0.1);
+        let year = match s.period {
+            Period::Year(y) => Some(y),
+            Period::AllTime => None,
+        };
+        let valid = |m: usize, d: usize| NaiveDate::from_ymd_opt(year.unwrap_or(2024), m as u32 + 1, d as u32 + 1).is_some();
+        let max = s.calendar.iter().flatten().copied().max().unwrap_or(1).max(1);
+        let peak = (0..372).max_by_key(|i| s.calendar[i / 31][i % 31]).unwrap_or(0);
+        let x0 = L + 34.0;
+        let col = (W - L - x0) / 31.0;
+        let cell = ((ptr.p.x - x0) / col, (ptr.p.y - GRID_Y) / ROW);
+        if ptr.over && (0.0..31.0).contains(&cell.0) && (0.0..12.0).contains(&cell.1) && valid(cell.1 as usize, cell.0 as usize) {
+            self.pick = Some(cell.1 as usize * 31 + cell.0 as usize);
+        }
+        let sel = self.pick.unwrap_or(peak);
+        for (m, month) in MONTHS.iter().enumerate() {
+            let y = GRID_Y + m as f32 * ROW;
+            c.text(&month[..3], L, y + 17.0, 13.0, Bold, Left, fade(WHITE, if sel / 31 == m { 1.0 } else { 0.6 } * prog(age, 0.2 + m as f32 * 0.04, 0.4)));
+            for d in (0..31).filter(|d| valid(m, *d)) {
+                let k = expo(prog(age, 0.25 + (m as f32 * 1.6 + d as f32) * 0.022, 0.6));
+                let v = (s.calendar[m][d] as f32 / max as f32).sqrt();
+                let color = if s.calendar[m][d] == 0 { hex(0x202127) } else { match c.platform {
+                    Platform::Instagram => ramp(&[hex(0x3B1460), hex(0x8A2FC0), hex(0xD62976), hex(0xF56A1E), hex(0xFFC93C)], v),
+                    p => mix(hex([0x4A1524, 0, 0x4D0A18][p as usize]), accent(p), v),
+                } };
+                let (mut y, mut h) = (y + (1.0 - k) * 10.0, 21.0 * k);
+                let mut x = x0 + d as f32 * col;
+                let mut w = col - 1.8;
+                let on = sel == m * 31 + d && age > 1.6;
+                if on {
+                    (x, y, w, h) = (x - 2.0, y - 3.0, w + 4.0, h + 6.0);
+                }
+                c.rrect(x, y, w, h, 2.5, fade(if on { WHITE } else { color }, k));
+            }
+        }
+        let (m, d) = (sel / 31, sel % 31);
+        let k = age - 1.3;
+        let name = match year.and_then(|y| NaiveDate::from_ymd_opt(y, m as u32 + 1, d as u32 + 1)) {
+            Some(date) => format!("{}, {} {}", DAYS[date.weekday().num_days_from_monday() as usize], d + 1, MONTHS[m]),
+            None => format!("{} {}, all years", d + 1, MONTHS[m]),
+        };
+        let n = plural(s.calendar[m][d] as usize, unit(c.platform));
+        c.text(&n, L, 516.0, c.fit(&n, Big, 290.0, 34.0), Big, Left, fade(WHITE, prog(k, 0.0, 0.4)));
+        let tail = if sel == peak { ", your biggest day" } else { "" };
+        c.para(&format!("{name}{tail}"), L, 542.0, 18.0, Bold, Left, 300.0, WHITE, k);
+        None
+    }
+
+    fn binge(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, t: &Theme) -> Option<Act> {
+        let (age, w) = (self.age, &s.binge);
+        let (start, end, secs) = (w[0], w[w.len() - 1], s.binge_seconds());
+        c.reveal("Your longest sitting", L, 92.0, 30.0, Bold, Left, t, age - 0.1);
+        let big = human(secs);
+        let size = c.fit(&big, Big, W - 2.0 * L, 90.0);
+        let y = 108.0 + size * 0.76;
+        c.reveal(&big, L, y, size, Big, Left, t, age - 0.2);
+        let day = DAYS[start.weekday().num_days_from_monday() as usize];
+        let date = format!("{day}, {} {}. {} without leaving.", start.day(), MONTHS[start.month0() as usize], plural(w.len(), "video"));
+        c.para(&date, L, y + 34.0, 19.0, Bold, Left, 330.0, WHITE, age - 0.5);
+
+        // Plays through once, then follows the marker.
+        if ptr.grab || (ptr.tap && self.claims(ptr.p)) {
+            self.pick = Some(0);
+            let to = ((ptr.p.y - TRACK.0) / (TRACK.1 - TRACK.0)).clamp(0.0, 1.0);
+            approach(&mut self.a, to, 24.0, ptr.dt);
+        } else if self.pick.is_none() {
+            self.a = smooth(prog(age, 0.9, 3.2));
+        }
+        const N: usize = 36;
+        let mut density = [0u32; N];
+        for t in w {
+            density[(((*t - start).num_seconds() as f32 / secs as f32) * (N as f32 - 0.01)) as usize] += 1;
+        }
+        let max = *density.iter().max().unwrap() as f32;
+        let span = TRACK.1 - TRACK.0;
+        let k = prog(age, 0.6, 0.5);
+        for (i, n) in density.iter().enumerate() {
+            let f = (i as f32 + 0.5) / N as f32;
+            let y = TRACK.0 + f * span;
+            let len = 4.0 + 92.0 * *n as f32 / max * expo(prog(age, 0.6 + i as f32 * 0.02, 0.6));
+            let lit = f <= self.a;
+            c.stroke(vec2(L + 4.0, y), vec2(L + 4.0 + len, y), 4.6, if lit { fade(WHITE, k) } else { fade(BLACK, 0.28 * k) });
+        }
+        let y = TRACK.0 + self.a * span;
+        c.stroke(vec2(L, y), vec2(144.0, y), 3.0, fade(BLACK, k));
+        c.circle(144.0, y, 11.0, fade(BLACK, k));
+        c.circle(144.0, y, 4.0, fade(WHITE, k));
+        let now = start + chrono::Duration::seconds((secs as f32 * self.a) as i64);
+        let seen = w.partition_point(|t| *t <= now);
+        c.text(&now.format("%H:%M").to_string(), 168.0, y + 8.0, 40.0, Big, Left, fade(WHITE, k));
+        let note = if self.a > 0.995 { format!("{} in all", plural(seen, "video")) } else { format!("{} in", plural(seen, "video")) };
+        c.text(&note, 168.0, y + 30.0, 16.0, Bold, Left, fade(WHITE, k));
+        debug_assert!(end >= now || self.a >= 1.0);
+        None
+    }
+
+    fn likes(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, t: &Theme) -> Option<Act> {
+        let age = self.age;
+        c.reveal("You handed out", L, 100.0, 30.0, Bold, Left, t, age - 0.1);
+        let total = commas(s.likes as u64);
+        let size = c.fit(&total, Big, W - 2.0 * L, 120.0);
+        let y = 116.0 + size * 0.74;
+        c.reveal(&commas((s.likes as f32 * expo(prog(age, 0.2, 1.6))).round() as u64), L, y, size, Big, Left, t, age - 0.2);
+        c.reveal(if s.likes == 1 { "like" } else { "likes" }, L, y + under(&total, size), 30.0, Bold, Left, t, age - 0.35);
+
+        let n = one_in(s);
+        if s.total > s.likes && n >= 2 {
+            // The ratio, drawn literally: n videos, one heart.
+            let shown = n.min(60);
+            let cols = if shown > 30 { 12 } else { 6 };
+            let pitch = 300.0 / cols as f32;
+            let top = y + 78.0;
+            for i in 0..shown {
+                let k = pop(prog(age, 0.9 + i as f32 * (0.9 / shown as f32), 0.7));
+                let x = L + (i % cols) as f32 * pitch + pitch * 0.42;
+                let yy = top + (i / cols) as f32 * pitch * 0.94;
+                if i + 1 == shown {
+                    let beat = 1.0 + 0.10 * (c.time * 4.0).sin().max(0.0).powi(6);
+                    c.heart(x, yy, pitch * 0.46 * k * beat, 0.0, RED);
+                } else {
+                    c.rrect(x - pitch * 0.26 * k, yy - pitch * 0.38 * k, pitch * 0.52 * k, pitch * 0.76 * k, pitch * 0.1, hex(0xC9CCD6));
+                }
+            }
+            let rows = shown.div_ceil(cols) as f32;
+            let yy = top + rows * pitch * 0.94 + 8.0;
+            c.para(&format!("One for every {} videos you watched.", commas(n as u64)), L, yy, 20.0, Bold, Left, 300.0, BLACK, age - 1.8);
+        }
+        ptr.tap.then_some(Act::Hearts(ptr.p))
+    }
+
+    fn searches(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, t: &Theme) -> Option<Act> {
+        let age = self.age;
+        c.reveal("What you went", L, 84.0, 34.0, Bold, Left, t, age - 0.1);
+        c.reveal("looking for", L, 122.0, 34.0, Bold, Left, t, age - 0.18);
+
+        let items = &s.top_searches[..s.top_searches.len().min(9)];
+        let (lo, hi) = (vec2(8.0, 136.0), vec2(W - 8.0, 484.0));
+        if self.bubbles.is_empty() {
+            let max = items[0].1 as f32;
+            let raw: Vec<f32> = items.iter().map(|i| 34.0 + 34.0 * (i.1 as f32 / max).sqrt()).collect();
+            // Keep the pile loose enough to play with.
+            let area: f32 = raw.iter().map(|r| PI * r * r).sum();
+            let scale = (0.56 * (hi.x - lo.x) * (hi.y - lo.y) / area).sqrt().min(1.35);
+            for (i, r) in raw.iter().enumerate() {
+                let p = vec2(W / 2.0 + 120.0 * (i as f32 * 2.4).sin(), -60.0 - i as f32 * 90.0);
+                self.bubbles.push(Bubble { p, prev: p - vec2(0.0, 2.0), r: r * scale, held: false });
+            }
+        }
+        // Verlet with a few relaxation passes: stable however hard they're thrown.
+        let was_held = self.bubbles.iter().position(|b| b.held);
+        let held = if ptr.grab { was_held.or_else(|| self.bubbles.iter().position(|b| b.p.distance(ptr.p) < b.r)) } else { None };
+        self.a = (self.a + ptr.dt).min(0.05);
+        const STEP: f32 = 1.0 / 120.0;
+        while self.a >= STEP {
+            self.a -= STEP;
+            for (i, b) in self.bubbles.iter_mut().enumerate() {
+                b.held = held == Some(i);
+                let v = (b.p - b.prev).clamp_length_max(26.0) * 0.994;
+                b.prev = b.p;
+                b.p += if b.held { (ptr.p - b.p) * 0.3 } else { v + vec2((W / 2.0 - b.p.x) * 5.0, 900.0) * STEP * STEP };
+            }
+            for _ in 0..8 {
+                for i in 0..self.bubbles.len() {
+                    for j in i + 1..self.bubbles.len() {
+                        let d = self.bubbles[j].p - self.bubbles[i].p;
+                        let need = self.bubbles[i].r + self.bubbles[j].r + 2.0;
+                        let dist = d.length().max(0.01);
+                        if dist < need {
+                            let push = d / dist * (need - dist) * 0.5;
+                            self.bubbles[i].p -= push;
+                            self.bubbles[j].p += push;
+                        }
+                    }
+                }
+                for b in &mut self.bubbles {
+                    b.p.x = b.p.x.clamp(lo.x + b.r, hi.x - b.r);
+                    b.p.y = b.p.y.min(hi.y - b.r);
+                }
+            }
+        }
+        for (b, (term, n)) in self.bubbles.iter().zip(items).rev() {
+            let i = items.iter().position(|x| x.0 == *term).unwrap_or(0);
+            let (fill, ink) = match c.platform {
+                Platform::TikTok => [(BLACK, WHITE), (WHITE, BLACK), (RED, WHITE)],
+                Platform::Instagram => [(WHITE, BLACK), (hex(0xFFD35C), BLACK), (hex(0xE0337A), WHITE)],
+                Platform::YouTube => [(YT_RED, WHITE), (YT_INK, WHITE), (hex(0xDADADA), BLACK)],
+            }[i % 3];
+            c.circle(b.p.x, b.p.y, b.r + if b.held { 3.0 } else { 0.0 }, fill);
+            let w = b.r * 1.55;
+            let mut size = b.r * 0.52;
+            let mut lines = c.wrap(term, size, Slim, w);
+            while size > 10.0 && (lines.len() as f32 * size > b.r * 1.15 || lines.iter().any(|l| c.width(l, size, Slim) > w)) {
+                size -= 1.0;
+                lines = c.wrap(term, size, Slim, w);
+            }
+            lines.truncate(4);
+            let top = b.p.y - lines.len() as f32 * size * 0.5 + size * 0.62;
+            for (k, l) in lines.iter().enumerate() {
+                c.text(l, b.p.x, top + k as f32 * size, size, Slim, Center, ink);
+            }
+            c.text(&n.to_string(), b.p.x, b.p.y + b.r * 0.78, (b.r * 0.26).max(12.0), Bold, Center, ink);
+        }
+        let line = format!("{} searches, and \"{}\" was the one you kept coming back to.", commas(s.searches as u64), items[0].0);
+        c.para(&line, L, 508.0, 18.0, Bold, Left, 300.0, t.ink, age - 1.2);
+        None
+    }
+
+    fn comments(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
+        let age = self.age;
+        c.reveal(&format!("{}, and you", plural(s.comments, "comment")), L, 84.0, 30.0, Bold, Left, t, age - 0.1);
+        c.reveal("kept saying", L, 120.0, 30.0, Bold, Left, t, age - 0.18);
+        let n = s.top_words.len();
+        let max = s.top_words[0].1 as f32;
+        let mut y = 134.0;
+        for (i, (word, count)) in s.top_words.iter().enumerate() {
+            // Type size carries the count.
+            let room = if i + 2 > n { 250.0 } else { 280.0 };
+            let size = c.fit(word, Slim, room, 44.0 + 66.0 * (*count as f32 / max).powf(1.2));
+            y += size * 0.92;
+            let a = age - 0.4 - i as f32 * 0.13;
+            let first = [CYAN, accent(c.platform), YT_RED][c.platform as usize];
+            let theme = Theme { ink: if i == 0 { first } else { t.ink }, ghosts: if i == 0 { [WHITE, RED] } else { t.ghosts }, ..*t };
+            c.reveal(word, L, y, size, Slim, Left, &theme, a);
+            c.text(&commas(*count as u64), L + c.width(word, size, Slim) + 10.0, y, 18.0, Bold, Left, fade(t.ink, 0.7 * prog(a, 0.4, 0.4)));
+        }
+        None
+    }
+
+    fn chats(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
+        let age = self.age;
+        c.reveal("Who filled", L, 88.0, 36.0, Bold, Left, t, age - 0.1);
+        c.reveal("your inbox", L, 128.0, 36.0, Bold, Left, t, age - 0.18);
+        let max = s.top_chats[0].1 as f32;
+        for (i, (name, n)) in s.top_chats.iter().enumerate() {
+            let a = age - 0.4 - i as f32 * 0.14;
+            let k = pop(prog(a, 0.0, 0.8));
+            let y = 152.0 + i as f32 * 64.0;
+            let size = c.fit(name, Slim, 230.0, 30.0);
+            let count = commas(*n as u64);
+            let need = c.width(name, size, Slim) + c.width(&count, 18.0, Bold) + 48.0;
+            let w = (342.0 * *n as f32 / max).max(need).min(342.0) * k;
+            let right = i % 2 == 1;
+            let x = if right { W - L - w } else { L };
+            let (fill, ink) = if right { (BLACK, WHITE) } else { (WHITE, BLACK) };
+            c.rrect(x, y, w, 52.0, 24.0, fill);
+            // Square off the corner on the sender's side, like a chat bubble.
+            c.rrect(if right { x + w - 26.0 } else { x }, y + 26.0, 26.0f32.min(w), 26.0, 5.0, fill);
+            let ink = fade(ink, prog(a, 0.15, 0.3));
+            c.text(name, x + 18.0, y + 35.5, size, Slim, Left, ink);
+            c.text(&count, x + w - 18.0, y + 33.0, 18.0, Bold, Right, ink);
+        }
+        let y = 152.0 + s.top_chats.len() as f32 * 64.0 + 28.0;
+        let line = format!("You sent {} and got {} back.", plural(s.sent, "message"), commas(s.received as u64));
+        c.para(&line, L, y, 20.0, Bold, Left, 300.0, WHITE, age - 1.2);
+        None
+    }
+
+    fn posts(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
+        let age = self.age;
+        c.reveal("What you put", L, 92.0, 36.0, Bold, Left, t, age - 0.1);
+        c.reveal("back in", L, 132.0, 36.0, Bold, Left, t, age - 0.18);
+        let rows = [
+            (s.posts as u64, match (s.platform, s.posts) {
+                (Platform::Instagram, 1) => "post shared",
+                (Platform::Instagram, _) => "posts shared",
+                (_, 1) => "video posted",
+                _ => "videos posted",
+            }),
+            (s.stories as u64, "stories shared"),
+            (s.post_likes, "likes on them"),
+            (s.shares as u64, "videos shared with someone"),
+            (s.followers as u64, "new followers"),
+            (s.following as u64, "accounts followed"),
+        ];
+        let rows: Vec<_> = rows.into_iter().filter(|r| r.0 > 0).take(4).collect();
+        for (i, (n, what)) in rows.iter().enumerate() {
+            let a = age - 0.35 - i as f32 * 0.15;
+            let y = 204.0 + i as f32 * 100.0;
+            let size = c.fit(&commas(*n), Big, 300.0, 64.0);
+            c.reveal(&commas((*n as f32 * expo(prog(a, 0.0, 1.4))).round() as u64), L, y, size, Big, Left, t, a);
+            c.para(what, L, y + 36.0, 19.0, Bold, Left, 300.0, t.ink, a - 0.15);
+        }
+        None
+    }
+
+    fn kind(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, t: &Theme) -> Option<Act> {
+        let age = self.age;
+        let flipped = self.pick.is_some();
+        c.reveal(if flipped { "Your scroll type" } else { "One card left" }, L, 92.0, 34.0, Bold, Left, t, if flipped { self.pick_age } else { age - 0.1 });
+        let (w, h) = (W - 2.0 * L, 400.0);
+        let card = Rect::new(L, 120.0, w, h);
+        let mut act = None;
+        if ptr.tap && card.contains(ptr.p) && !flipped {
+            self.choose(1);
+            act = Some(Act::Kick);
+        }
+        approach(&mut self.a, if flipped { 1.0 } else { 0.0 }, 5.5, ptr.dt);
+        let turn = (self.a * PI).cos();
+        let rise = pop(prog(age, 0.2, 0.9));
+        let lift = (self.a * PI).sin() * 14.0;
+        let hover = if flipped { 0.0 } else { (c.time * 2.2).sin() * 5.0 };
+        let cw = w * turn.abs() + lift * 0.5;
+        let y = 120.0 + (1.0 - rise) * 500.0 - lift + hover;
+        let x = W / 2.0 - cw / 2.0 + c.lean.x * 4.0;
+        let front = turn < 0.0;
+        // The card's own misregistration.
+        let d = vec2(5.0, 4.0) + c.lean * 4.0;
+        match c.platform {
+            Platform::TikTok => {
+                c.rrect(x - d.x, y - d.y, cw, h, 22.0, WHITE);
+                c.rrect(x + d.x, y + d.y, cw, h, 22.0, RED);
+            }
+            Platform::Instagram => c.rrect(x - 5.0, y - 5.0, cw + 10.0, h + 10.0, 27.0, WHITE),
+            Platform::YouTube => {}
+        }
+        c.rrect(x, y, cw, h, 22.0, if c.platform == Platform::YouTube { YT_RED } else { BLACK });
+        let vis = prog(turn.abs(), 0.8, 0.2);
+        let white = Theme { bg: if c.platform == Platform::YouTube { YT_RED } else { BLACK }, ink: WHITE, ghosts: [CYAN, RED], ..*t };
+        if !front {
+            let m = vec2(W / 2.0 + c.lean.x * 4.0, y + h / 2.0);
+            if c.platform == Platform::TikTok {
+                c.text("?", m.x - 6.0, m.y + 62.0, 190.0, Big, Center, fade(CYAN, vis));
+                c.text("?", m.x + 6.0, m.y + 70.0, 190.0, Big, Center, fade(RED, vis));
+            }
+            if c.platform == Platform::Instagram && vis > 0.0 {
+                c.ring(m.x, m.y, 112.0, 10.0, &GRAM, c.time * 0.6);
+            }
+            c.text("?", m.x, m.y + 66.0, if c.platform == Platform::Instagram { 150.0 } else { 190.0 }, Big, Center, fade(WHITE, vis));
+            c.text("Tap to flip", m.x, y + h - 34.0, 18.0, Bold, Center, fade(WHITE, vis));
+            return act;
+        }
+        let [one, two] = s.kind.name(s.platform);
+        let a = self.pick_age - 0.35;
+        let x = L + 24.0;
+        let size = c.fit(one, Big, w - 48.0, 90.0).min(c.fit(two, Big, w - 48.0, 90.0));
+        c.reveal(one, x, y + 34.0 + size * 0.8, size, Big, Left, &white, a);
+        c.reveal(two, x, y + 34.0 + size * 1.78, size, Big, Left, &white, a - 0.1);
+        self.emblem(c, s.kind, vec2(W / 2.0, y + 252.0), a - 0.2);
+        c.para(&reason(s), x, y + h - 58.0, 18.0, Bold, Left, w - 48.0, WHITE, a - 0.5);
+        act
+    }
+
+    /// Where each favourite sits. Instagram: a cluster of avatars. YouTube: a list.
+    fn creator_at(&self, p: Vec2, s: &Stats) -> Option<usize> {
+        let n = s.top_creators.len();
+        if s.platform == Platform::YouTube {
+            let i = ((p.y - ROWS_Y) / ROW_H).floor();
+            return ((0.0..n.min(5) as f32).contains(&i) && (L..W - 60.0).contains(&p.x)).then_some(i as usize);
+        }
+        (0..n.min(7)).find(|&i| p.distance(AVATARS[i].0) < AVATARS[i].1 + 4.0)
+    }
+
+    fn creators(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, t: &Theme) -> Option<Act> {
+        let age = self.age;
+        let hover = if ptr.over { self.creator_at(ptr.p, s) } else { None };
+        if ptr.tap && let Some(i) = hover {
+            self.choose(i);
+        }
+        let all = if c.platform == Platform::YouTube { s.total } else { s.likes };
+        let share = |n: u32| {
+            let p = 100.0 * n as f32 / all.max(1) as f32;
+            if p < 1.0 { "under 1%".to_string() } else { format!("{p:.0}%") }
+        };
+        if c.platform == Platform::YouTube {
+            c.reveal("The channels", L, 80.0, 34.0, Big, Left, t, age - 0.1);
+            c.reveal("you came back to", L, 116.0, 34.0, Big, Left, t, age - 0.25);
+            let max = s.top_creators[0].1 as f32;
+            for (i, (name, n)) in s.top_creators.iter().take(5).enumerate() {
+                let a = age - 0.4 - i as f32 * 0.11;
+                let k = expo(prog(a, 0.0, 0.7));
+                let y = ROWS_Y + i as f32 * ROW_H;
+                let x = L - (1.0 - k) * 80.0;
+                let grow = if hover == Some(i) { 2.0 } else { 0.0 };
+                // A thumbnail, watched as far as its share of the top channel's.
+                let (tw, th) = (124.0, 70.0);
+                let tint = hex([0x7A0019, 0x1F3A5F, 0x2F5D3A, 0x5B3A1F, 0x45305E][i]);
+                c.rrect(x - grow, y - grow, tw + 2.0 * grow, th + 2.0 * grow, 10.0, fade(tint, k));
+                let letter = name.chars().next().unwrap_or(' ').to_uppercase().to_string();
+                c.text(&letter, x + tw / 2.0, y + 50.0, 46.0, Big, Center, fade(WHITE, 0.92 * k));
+                let bar = expo(prog(a, 0.3, 1.2)) * *n as f32 / max;
+                c.rrect(x + 6.0, y + th - 8.0, tw - 12.0, 4.0, 2.0, fade(WHITE, 0.35 * k));
+                c.rrect(x + 6.0, y + th - 8.0, (tw - 12.0) * bar, 4.0, 2.0, fade(YT_RED, k));
+                let tx = x + tw + 14.0;
+                c.text(name, tx, y + 32.0, c.fit(name, Slim, 190.0, 25.0), Slim, Left, fade(t.ink, k));
+                let note = if self.pick == Some(i) { format!("{} of everything", share(*n)) } else { plural(*n as usize, "video") };
+                c.text(&note, tx, y + 54.0, 15.0, Bold, Left, fade(if self.pick == Some(i) { YT_RED } else { hex(0x606060) }, k));
+            }
+            return None;
+        }
+        c.reveal("Your hearts", L, 100.0, 36.0, Big, Left, t, age - 0.1);
+        c.reveal("went to", L, 138.0, 36.0, Big, Left, t, age - 0.2);
+        let sel = self.pick.unwrap_or(0);
+        for (i, (name, _)) in s.top_creators.iter().take(7).enumerate().rev() {
+            let (o, r) = AVATARS[i];
+            let k = pop(prog(age, 0.3 + i as f32 * 0.09, 0.9));
+            let bob = vec2((c.time * 0.7 + i as f32 * 1.9).sin(), (c.time * 0.9 + i as f32 * 2.3).cos()) * 3.0 + c.lean * (r * 0.07);
+            let on = i == sel;
+            let r = (r + if on { 4.0 } else { 0.0 } + if hover == Some(i) { 2.0 } else { 0.0 }) * k;
+            let p = o + bob;
+            // Tapped rings spin up, like a story loading.
+            let spin = c.time * 0.5 + if on { 8.0 * expo(prog(self.pick_age, 0.0, 1.2)) } else { 0.0 };
+            c.ring(p.x, p.y, r, r * 0.09 + 1.5, &GRAM, spin);
+            c.circle(p.x, p.y, r * 0.83, if on { WHITE } else { hex(0x26182E) });
+            let letter = name.chars().next().unwrap_or(' ').to_uppercase().to_string();
+            c.text_scaled(&letter, p.x, p.y + r * 0.30, AVATARS[i].1 * 0.84, Big, Center, if on { BLACK } else { WHITE }, k.max(0.0));
+        }
+        let (name, n) = &s.top_creators[sel];
+        let a = if self.pick.is_some() { self.pick_age } else { age - 1.1 };
+        let at = format!("@{name}");
+        c.reveal(&at, L, 516.0, c.fit(&at, Big, 300.0, 32.0), Big, Left, t, a);
+        let line = format!("{}, {} of all you gave.", plural(*n as usize, "like"), share(*n));
+        c.para(&line, L, 544.0, 18.0, Bold, Left, 300.0, WHITE, a - 0.1);
+        None
+    }
+
+    fn rewatch(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
+        let Some((title, by, n)) = &s.rewatch else { return None };
+        let age = self.age;
+        c.reveal("You couldn't stop replaying", L, 92.0, c.fit("You couldn't stop replaying", Bold, 342.0, 30.0), Bold, Left, t, age - 0.1);
+        // The player: the bar loops once per second while the counter climbs.
+        let k = expo(prog(age, 0.3, 0.8));
+        let (x, y, w, h) = (L, 116.0 + (1.0 - k) * 40.0, W - 2.0 * L, 193.0);
+        c.rrect(x, y, w, h, 14.0, fade(hex(0x2A2A2A), k));
+        let plays = (*n as f32 * smooth(prog(age, 0.9, 2.2))).round().max(1.0) as u64;
+        let count = format!("{plays}x");
+        c.text(&count, x + w / 2.0, y + 130.0, 110.0, Big, Center, fade(WHITE, k));
+        let loops = if age < 3.1 { (age * 2.4).fract() } else { smooth(prog(age, 3.1, 0.5)) };
+        c.rrect(x + 12.0, y + h - 16.0, w - 24.0, 5.0, 2.5, fade(WHITE, 0.3 * k));
+        c.rrect(x + 12.0, y + h - 16.0, (w - 24.0) * loops, 5.0, 2.5, fade(YT_RED, k));
+        c.circle(x + 12.0 + (w - 24.0) * loops, y + h - 13.5, 7.0, fade(YT_RED, k));
+        let mut size = 34.0;
+        while size > 18.0 && c.wrap(title, size, Big, 330.0).len() > 3 {
+            size -= 2.0;
+        }
+        let mut lines = c.wrap(title, size, Big, 330.0);
+        lines.truncate(4);
+        let y = 330.0 + size;
+        for (i, l) in lines.iter().enumerate() {
+            c.reveal(l, L, y + i as f32 * size * 1.12, size, Big, Left, t, age - 0.8 - i as f32 * 0.15);
+        }
+        let y = y + (lines.len() as f32 - 1.0) * size * 1.12 + 36.0;
+        c.para(&format!("by {by}"), L, y, 20.0, Bold, Left, 310.0, hex(0xAAAAAA), age - 1.4);
+        None
+    }
+
+    fn songs(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
+        let age = self.age;
+        c.reveal("And on repeat", L, 92.0, 38.0, Big, Left, t, age - 0.1);
+        c.para(&format!("{} in all.", plural(s.songs, "song play")), L, 122.0, 18.0, Bold, Left, 330.0, t.ink, age - 0.4);
+        for (i, (song, artist, n)) in s.top_songs.iter().enumerate() {
+            let a = age - 0.5 - i as f32 * 0.12;
+            let k = expo(prog(a, 0.0, 0.7));
+            let y = 152.0 + i as f32 * 76.0 + (1.0 - k) * 20.0;
+            // Equaliser in place of cover art; livelier for more plays.
+            let drive = *n as f32 / s.top_songs[0].2 as f32;
+            c.rrect(L, y, 58.0, 58.0, 10.0, fade(WHITE, k));
+            for j in 0..4 {
+                let beat = (c.time * (4.0 + j as f32 * 1.3) + i as f32 * 1.7 + j as f32).sin() * 0.5 + 0.5;
+                let h = 8.0 + 30.0 * drive * beat;
+                let bx = L + 14.0 + j as f32 * 10.0;
+                c.rrect(bx, y + 46.0 - h, 6.0, h, 3.0, fade(YT_RED, k));
+            }
+            c.text(song, L + 74.0, y + 27.0, c.fit(song, Slim, 210.0, 26.0), Slim, Left, fade(t.ink, k));
+            c.text(artist, L + 74.0, y + 48.0, c.fit(artist, Bold, 210.0, 15.0), Bold, Left, fade(t.ink, k));
+            c.text(&format!("{n}"), W - L - 6.0, y + 37.0, 24.0, Big, Right, fade(t.ink, k));
+        }
+        None
+    }
+
+    /// A small moving drawing of the habit itself.
+    fn emblem(&self, c: &Canvas, kind: Kind, o: Vec2, age: f32) {
+        let k = pop(prog(age, 0.0, 0.9));
+        let t = c.time;
+        // Two accents and the card they sit on.
+        let (one, two, card) = match c.platform {
+            Platform::TikTok => (CYAN, RED, BLACK),
+            Platform::Instagram => (hex(0xFFC93C), hex(0xE0337A), BLACK),
+            Platform::YouTube => (WHITE, YT_INK, YT_RED),
+        };
+        match kind {
+            Kind::Night => {
+                c.circle(o.x, o.y, 46.0 * k, one);
+                c.circle(o.x + 20.0 + 3.0 * (t * 0.8).sin(), o.y - 10.0, 40.0 * k, card);
+                for (i, (x, y)) in [(62.0, -30.0), (84.0, 14.0), (40.0, 34.0)].iter().enumerate() {
+                    c.circle(o.x + x, o.y + y, (2.5 + (t * 2.0 + i as f32 * 2.0).sin()) * k, WHITE);
+                }
+            }
+            Kind::Rabbit => {
+                for i in 0..7 {
+                    let f = ((i as f32 + t * 0.7) % 7.0) / 7.0;
+                    let r = 62.0 * (1.0 - f).powf(1.3) * k;
+                    c.circle(o.x + f * 14.0, o.y + f * 6.0, r, [one, card, two, card, WHITE, card, one][6 - i]);
+                }
+            }
+            Kind::Liker => {
+                for i in 0..5 {
+                    let f = (t * 0.35 + i as f32 / 5.0).fract();
+                    let x = o.x + (i as f32 - 2.0) * 48.0 + (f * 6.0 + i as f32).sin() * 8.0;
+                    c.heart(x, o.y + 50.0 - f * 100.0, 22.0 * k * (f * PI).sin(), 0.0, if i % 2 == 0 { two } else { one });
+                }
+            }
+            Kind::Lurker => {
+                let blink = if (t * 0.45).fract() > 0.95 { 0.12 } else { 1.0 };
+                for (sx, look) in [(-46.0, one), (46.0, two)] {
+                    let h = 60.0 * k * blink;
+                    c.rrect(o.x + sx - 34.0, o.y - h / 2.0, 68.0, h, 34.0, WHITE);
+                    if blink == 1.0 {
+                        let at = c.lean * vec2(13.0, 9.0);
+                        c.circle(o.x + sx + at.x, o.y + at.y, 17.0 * k, look);
+                        c.circle(o.x + sx + at.x, o.y + at.y, 9.0 * k, card);
+                    }
+                }
+            }
+            Kind::Courier => {
+                for i in 0..3 {
+                    let f = (t * 0.5 + i as f32 / 3.0).fract();
+                    let x = o.x - 130.0 + f * 260.0;
+                    let y = o.y - (f * PI).sin() * 40.0 + 18.0;
+                    let col = fade([one, WHITE, two][i], (f * PI).sin() * 2.0 * k);
+                    c.rrect(x - 24.0, y - 15.0, 48.0, 30.0, 14.0, col);
+                    c.rrect(x + 10.0, y, 14.0, 15.0, 3.0, col);
+                }
+            }
+            Kind::Poster => {
+                // A spotlight that follows the pointer.
+                c.circle(o.x + c.lean.x * 40.0, o.y, 58.0 * k, one);
+                c.circle(o.x + c.lean.x * 40.0, o.y - 12.0, 17.0 * k, card);
+                c.rrect(o.x + c.lean.x * 40.0 - 27.0 * k, o.y + 10.0, 54.0 * k, 34.0 * k, 17.0, card);
+            }
+            Kind::Superfan => {
+                for i in 0..5 {
+                    let wave = (t * 3.0 + i as f32 * 0.9).sin() * 12.0;
+                    c.thumb(o.x + (i as f32 - 2.0) * 56.0, o.y + wave, 22.0 * k, [one, two, WHITE][i % 3]);
+                }
+            }
+            Kind::Surfer => {
+                for i in 0..4 {
+                    let f = (t * 0.22 + i as f32 / 4.0).fract();
+                    let x = o.x - 190.0 + f * 380.0;
+                    let a = ((f * PI).sin() * 2.4 - 0.5).clamp(0.0, 1.0) * k;
+                    c.rrect(x - 40.0, o.y - 26.0, 80.0, 50.0, 8.0, fade([one, two][i % 2], a));
+                    c.play(x, o.y - 1.0, 11.0, fade(card, a));
+                }
+            }
+            Kind::Regular => {
+                for i in 0..7 {
+                    let h = 34.0 + 22.0 * (t * 1.6 + i as f32 * 0.8).sin();
+                    let x = o.x + (i as f32 - 3.0) * 34.0;
+                    c.stroke(vec2(x, o.y + 48.0), vec2(x, o.y + 47.0 - h * k), 20.0, [one, WHITE, two][i % 3]);
+                }
+            }
+        }
+    }
+
+    fn summary(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, clean: bool) -> Option<Act> {
+        let age = self.age;
+        let k = pop(prog(age, 0.05, 1.0));
+        let y0 = 64.0 + (1.0 - k) * 420.0;
+        let (x, w) = (L, W - 2.0 * L);
+        c.rrect(x, y0, w, 506.0, 22.0, WHITE);
+        let x = x + 22.0;
+        let paper = Theme { bg: WHITE, ink: BLACK, ghosts: [CYAN, RED], ..self.theme() };
+        let title = s.period.label();
+        let size = c.fit(&title, Big, w - 44.0, 120.0);
+        let d = vec2(3.5, 2.5) + c.lean * 4.0;
+        let y = y0 + 26.0 + size * 0.74;
+        match c.platform {
+            Platform::TikTok => {
+                c.text(&title, x - 2.0 - d.x, y - d.y, size, Big, Left, CYAN);
+                c.text(&title, x - 2.0 + d.x, y + d.y, size, Big, Left, RED);
+                c.text(&title, x - 2.0, y, size, Big, Left, BLACK);
+            }
+            Platform::Instagram => {
+                let (mut cx, n) = (x - 2.0, title.chars().count().max(2) as f32 - 1.0);
+                for (i, ch) in title.chars().enumerate() {
+                    let drift = 0.06 * (c.time * 0.8 + i as f32).sin();
+                    let ink = ramp(&[hex(0xF0561D), hex(0xD62976), hex(0x8A2FC0)], i as f32 / n + drift);
+                    c.text(&ch.to_string(), cx, y, size, Big, Left, ink);
+                    cx += c.width(&ch.to_string(), size, Big);
+                }
+            }
+            Platform::YouTube => {
+                c.text(&title, x - 2.0, y, size, Big, Left, YT_INK);
+                let full = w - 44.0;
+                c.rrect(x, y + 9.0, full, 4.0, 2.0, hex(0xDDDDDD));
+                c.rrect(x, y + 9.0, full * smooth(prog(age, 0.4, 2.4)), 4.0, 2.0, YT_RED);
+            }
+        }
+        let site = s.platform.name();
+        let who = if s.name.is_empty() { format!("on {site}") } else { format!("@{} on {site}", s.name) };
+        c.text(&who, x, y + 30.0, c.fit(&who, Bold, w - 44.0, 19.0), Bold, Left, BLACK);
+
+        let mut rows: Vec<(&str, String)> = vec![];
+        let gram = s.platform == Platform::Instagram;
+        if s.total > 0 {
+            rows.push((if gram { "Moments" } else { "Videos watched" }, commas(s.total as u64)));
+            if s.seconds > 3600 {
+                rows.push(("Hours, roughly", hours_text(s.est_hours())));
+            }
+            rows.push(("Favourite hour", hour_name(s.peak_hour())));
+            rows.push(("Favourite day", DAYS[s.peak_weekday()].into()));
+        }
+        if s.binge_seconds() >= 600 {
+            rows.push(("Longest sitting", human(s.binge_seconds())));
+        }
+        if let (Platform::YouTube, Some(top)) = (s.platform, s.top_creators.first()) {
+            rows.push(("Top channel", top.0.clone()));
+        }
+        if s.likes > 0 {
+            rows.push(("Likes given", commas(s.likes as u64)));
+        }
+        if s.sent > 0 && gram {
+            rows.push(("Messages sent", commas(s.sent as u64)));
+        }
+        if s.total >= 50 {
+            rows.push(("Scroll type", s.kind.name(s.platform).join(" ")));
+        }
+        if rows.len() < 4 {
+            rows.push(("Comments", commas(s.comments as u64)));
+            rows.push(("Searches", commas(s.searches as u64)));
+        }
+        let top = y + 74.0;
+        let pitch = ((y0 + 506.0 - top) / rows.len() as f32).min(52.0);
+        for (i, (label, value)) in rows.iter().enumerate() {
+            let a = age - 0.5 - i as f32 * 0.08;
+            let yy = top + i as f32 * pitch;
+            c.text(label, x, yy, 16.0, Bold, Left, fade(hex(0x55585F), prog(a, 0.0, 0.3)));
+            c.reveal(value, x + w - 44.0, yy + 1.0, c.fit(value, Slim, 170.0, 28.0), Slim, Right, &paper, a);
+        }
+        if clean {
+            return None;
+        }
+        let mut act = None;
+        let k = prog(age, 1.2, 0.4);
+        for (i, name) in ["Save image", "Watch again"].iter().enumerate() {
+            let bw = (w - 10.0) / 2.0;
+            let r = Rect::new(L + i as f32 * (bw + 10.0), 586.0, bw, 50.0);
+            let hot = ptr.over && r.contains(ptr.p);
+            let (fill, ink) = if i == 0 { (accent(c.platform), WHITE) } else { (hex(0x2B2B31), WHITE) };
+            // A dark edge keeps the buttons readable where the liquid passes behind.
+            let edge = if c.platform == Platform::Instagram { WHITE } else { BLACK };
+            c.rrect(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0, 13.0, fade(edge, k));
+            c.rrect(r.x, r.y, r.w, r.h, 10.0, fade(if hot { mix(fill, WHITE, 0.18) } else { fill }, k));
+            c.text(name, r.x + r.w / 2.0, r.y + 31.0, 18.0, Bold, Center, fade(ink, k));
+            if hot && ptr.tap {
+                act = Some(if i == 0 { Act::Save } else { Act::Replay });
+            }
+        }
+        act
+    }
+}
+
+const DIAL: Vec2 = vec2(195.0, 344.0);
+/// Top and bottom of the sitting timeline.
+const TRACK: (f32, f32) = (250.0, 486.0);
+const GRID_Y: f32 = 124.0;
+const ROW: f32 = 28.0;
+const CHIP_Y: f32 = 560.0;
+const ROWS_Y: f32 = 140.0;
+const ROW_H: f32 = 82.0;
+/// Centre and radius of each favourite's avatar, biggest first.
+const AVATARS: [(Vec2, f32); 7] = [
+    (vec2(150.0, 262.0), 74.0),
+    (vec2(278.0, 214.0), 48.0),
+    (vec2(270.0, 330.0), 52.0),
+    (vec2(70.0, 388.0), 42.0),
+    (vec2(176.0, 400.0), 40.0),
+    (vec2(336.0, 412.0), 34.0),
+    (vec2(258.0, 432.0), 28.0),
+];
+
+fn reason(s: &Stats) -> String {
+    let top = || s.top_creators.first().map_or("", |c| c.0.as_str());
+    match s.kind {
+        Kind::Night => format!("{:.0}% of your {}s came between midnight and 5 am.", s.night_share() * 100.0, unit(s.platform)),
+        Kind::Rabbit => format!("You once went {} without stopping.", human(s.binge_seconds())),
+        Kind::Liker if s.platform == Platform::Instagram => format!("{} out of {} moments were likes.", commas(s.likes as u64), commas(s.total as u64)),
+        Kind::Liker if one_in(s) < 2 => "You liked nearly every video you watched.".into(),
+        Kind::Liker => format!("You liked one in every {} videos.", one_in(s)),
+        Kind::Lurker => format!(
+            "{}, only {} likes, comments and shares.",
+            plural(s.total, "video"),
+            commas((s.likes + s.comments + s.shares) as u64)
+        ),
+        Kind::Courier if s.platform == Platform::Instagram => format!("You sent {}. The feed came second.", plural(s.sent, "message")),
+        Kind::Courier => format!("You sent {} messages and shares.", commas((s.sent + s.shares) as u64)),
+        Kind::Poster => format!("{} posts and stories. Someone has to make the feed.", commas((s.posts + s.stories) as u64)),
+        Kind::Superfan => format!("{:.0}% of your videos came from {}.", s.top_share() * 100.0, top()),
+        Kind::Surfer => format!("You watched {} different channels.", commas(s.creators as u64)),
+        Kind::Regular => format!("You showed up on {}, about {} each time.", plural(s.active_days, "day"), plural(s.per_day(), unit(s.platform))),
+    }
+}

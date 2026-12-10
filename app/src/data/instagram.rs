@@ -1,0 +1,264 @@
+//! Instagram spreads an export over dozens of small files.
+//!
+//! Entry layouts vary by file and by export date, so each list is sorted by its
+//! key or path and then read field by field from whichever layout it uses:
+//! `string_list_data`, `string_map_data`, or the newer `label_values`.
+
+use super::{Chat, Dataset, Platform};
+use crate::clock;
+use chrono::NaiveDateTime;
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Likes,
+    /// Counts toward activity only.
+    Tap,
+    Comments,
+    Followers,
+    Following,
+    Searches,
+    Posts,
+    Stories,
+    Profile,
+}
+
+fn classify(name: &str) -> Option<Kind> {
+    let n = name.to_lowercase();
+    let has = |s: &str| n.contains(s);
+    Some(match () {
+        _ if has("liked_comments") || has("comment_likes") => Kind::Tap,
+        _ if has("story_likes") || has("liked_posts") || has("media_likes") => Kind::Likes,
+        _ if has("polls") || has("quizzes") || has("emoji_sliders") || has("questions") => Kind::Tap,
+        _ if has("comments") => Kind::Comments,
+        _ if has("searches") => Kind::Searches,
+        _ if has("viewed") || has("seen") || has("watched") || has("saved") || has("suggested") || has("unfollowed") => return None,
+        _ if has("hashtag") || has("pending") || has("blocked") || has("close_friends") || has("requests") => return None,
+        // The file name wins over the folder, which is "followers_and_following".
+        _ if has("followers_and") => return None,
+        _ if has("followers") => Kind::Followers,
+        _ if has("following") => Kind::Following,
+        _ if has("stories") => Kind::Stories,
+        _ if has("profile_user") || has("personal_information") => Kind::Profile,
+        _ if has("posts") || has("reels") || has("igtv") => Kind::Posts,
+        _ => return None,
+    })
+}
+
+fn is_entry(v: &Value) -> bool {
+    ["string_list_data", "string_map_data", "label_values", "media_list_data", "creation_timestamp"].iter().any(|k| v.get(k).is_some())
+        || v.get("media").is_some_and(Value::is_array)
+}
+
+fn is_chat(v: &Value) -> bool {
+    v.get("participants").is_some_and(Value::is_array) && v.get("messages").is_some_and(Value::is_array)
+}
+
+/// The lists in a file with the key each sits under ("" for a top-level list).
+fn lists(root: &Value) -> Vec<(&str, &Vec<Value>)> {
+    match root {
+        Value::Array(a) => vec![("", a)],
+        Value::Object(m) => m.iter().filter_map(|(k, v)| Some((k.as_str(), v.as_array()?))).collect(),
+        _ => vec![],
+    }
+}
+
+pub fn is(path: &str, root: &Value) -> bool {
+    is_chat(root)
+        || lists(root).iter().any(|(_, l)| l.iter().take(5).any(is_entry))
+        || (path.contains("your_instagram_activity") || path.contains("connections/followers"))
+}
+
+/// Instagram writes UTF-8 bytes as if each were its own character ("cafÃ©").
+fn fix(s: &str) -> String {
+    let bytes: Option<Vec<u8>> = s.chars().map(|c| u8::try_from(c as u32).ok()).collect();
+    bytes.and_then(|b| String::from_utf8(b).ok()).unwrap_or_else(|| s.to_string())
+}
+
+fn stamp(v: &Value) -> Option<i64> {
+    let n = v.as_i64().filter(|n| *n > 0)?;
+    Some(if n > 100_000_000_000 { n / 1000 } else { n })
+}
+
+fn when(v: &Value) -> Option<NaiveDateTime> {
+    let direct = || ["timestamp", "creation_timestamp", "timestamp_ms"].iter().find_map(|k| stamp(v.get(k)?));
+    let list = || stamp(v.get("string_list_data")?.get(0)?.get("timestamp")?);
+    let map = || v.get("string_map_data")?.as_object()?.values().find_map(|x| stamp(x.get("timestamp")?));
+    let media = || stamp(v.get("media")?.get(0)?.get("creation_timestamp")?);
+    let labels = || v.get("label_values")?.as_array()?.iter().find_map(|x| stamp(x.get("timestamp_value")?));
+    direct().or_else(list).or_else(map).or_else(media).or_else(labels).and_then(clock::local)
+}
+
+fn filled(v: Option<&Value>) -> Option<String> {
+    v.and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(fix)
+}
+
+/// A value by its label, in either labelled layout, at any depth.
+fn labelled(v: &Value, label: &str) -> Option<String> {
+    let map = v.get("string_map_data").and_then(|m| m.get(label)).and_then(|x| filled(x.get("value")));
+    map.or_else(|| nested(v.get("label_values")?, label))
+}
+
+fn nested(v: &Value, label: &str) -> Option<String> {
+    match v {
+        Value::Array(a) => a.iter().find_map(|x| nested(x, label)),
+        Value::Object(m) if m.get("label").and_then(Value::as_str) == Some(label) => filled(m.get("value")),
+        Value::Object(m) => m.values().filter(|x| x.is_array() || x.is_object()).find_map(|x| nested(x, label)),
+        _ => None,
+    }
+}
+
+fn account(v: &Value) -> String {
+    filled(v.get("title"))
+        .or_else(|| labelled(v, "Media Owner"))
+        .or_else(|| labelled(v, "Username"))
+        .or_else(|| labelled(v, "Author"))
+        .unwrap_or_default()
+}
+
+/// What was typed. Labels are localised, so the longest value is the fallback.
+fn typed(v: &Value, label: &str) -> Option<String> {
+    labelled(v, label)
+        .or_else(|| filled(v.get("string_list_data")?.get(0)?.get("value")))
+        .or_else(|| {
+            let m = v.get("string_map_data")?.as_object()?;
+            m.values().filter_map(|x| filled(x.get("value"))).max_by_key(String::len)
+        })
+}
+
+type Message = (NaiveDateTime, String);
+
+#[derive(Default)]
+pub struct Parts {
+    username: String,
+    /// Chats use display names, not usernames.
+    display: String,
+    data: Option<Dataset>,
+    /// Long conversations are split over several files with the same title.
+    chats: HashMap<String, Vec<Message>>,
+    seen_in: HashMap<String, u32>,
+}
+
+impl Parts {
+    pub fn read(&mut self, path: &str, root: &Value) {
+        if is_chat(root) {
+            self.chat(path, root);
+            return;
+        }
+        let file = path.rsplit('/').next().unwrap_or(path);
+        for (key, list) in lists(root) {
+            if let Some(kind) = classify(key).or_else(|| classify(file)) {
+                self.list(kind, list);
+            }
+        }
+    }
+
+    fn chat(&mut self, path: &str, root: &Value) {
+        let mut people: Vec<_> = root["participants"].as_array().into_iter().flatten().filter_map(|p| filled(p.get("name"))).collect();
+        people.sort();
+        people.dedup();
+        for p in &people {
+            *self.seen_in.entry(p.clone()).or_default() += 1;
+        }
+        let title = filled(root.get("title")).unwrap_or_else(|| people.join(", "));
+        // Two friends can share a display name, but not a folder.
+        let folder = path.rsplit_once('/').map_or("", |p| p.0);
+        let msgs = root["messages"].as_array().into_iter().flatten();
+        let msgs = msgs.filter_map(|m| Some((when(m)?, filled(m.get("sender_name"))?)));
+        self.chats.entry(format!("{folder}\n{title}")).or_default().extend(msgs);
+    }
+
+    fn list(&mut self, kind: Kind, list: &[Value]) {
+        if kind == Kind::Profile {
+            for v in list {
+                self.username = labelled(v, "Username").unwrap_or(std::mem::take(&mut self.username));
+                self.display = labelled(v, "Name").unwrap_or(std::mem::take(&mut self.display));
+            }
+            return;
+        }
+        let d = self.data.get_or_insert_with(|| Dataset::new(Platform::Instagram));
+        for v in list {
+            let Some(at) = when(v) else { continue };
+            match kind {
+                Kind::Likes => d.likes.push((at, account(v))),
+                Kind::Tap => d.activity.push(at),
+                Kind::Comments => d.comments.extend(typed(v, "Comment").map(|c| (at, c))),
+                Kind::Searches => d.searches.extend(typed(v, "Search").or_else(|| filled(v.get("title"))).map(|c| (at, c))),
+                Kind::Followers => d.followers.push(at),
+                Kind::Following => d.following.push(at),
+                Kind::Posts => d.posts.push((at, 0)),
+                Kind::Stories => d.stories.push(at),
+                Kind::Profile => {}
+            }
+        }
+    }
+
+    pub fn build(self) -> Dataset {
+        let mut d = self.data.unwrap_or_else(|| Dataset::new(Platform::Instagram));
+        // The owner is in every conversation; with a single chat, guess nothing.
+        let everywhere = self.seen_in.iter().max_by_key(|(_, n)| **n).filter(|(_, n)| **n > 1).map(|(p, _)| p.clone());
+        let me = if self.seen_in.contains_key(&self.display) { self.display } else { everywhere.unwrap_or_default() };
+        for (key, msgs) in self.chats {
+            let with = key.split_once('\n').map_or("", |k| k.1).to_string();
+            let messages = msgs.into_iter().map(|(t, from)| (t, if me.is_empty() { from != with } else { from == me }));
+            let messages = messages.collect();
+            d.chats.push(Chat { with, messages });
+        }
+        d.name = self.username;
+        d
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::*;
+    use serde_json::json;
+
+    const T: i64 = 1_767_348_000;
+
+    #[test]
+    fn reads_a_spread_out_export() {
+        let mut l = Loader::default();
+        let files = [
+            ("a/likes/liked_posts.json", json!({"likes_media_likes": [
+                {"title": "noor", "string_list_data": [{"href": "x", "value": "\u{f0}\u{9f}\u{91}\u{8d}", "timestamp": T}]}]})),
+            ("a/likes/liked_comments.json", json!({"likes_comment_likes": [{"title": "noor", "string_list_data": [{"timestamp": T}]}]})),
+            ("a/comments/post_comments_1.json", json!([
+                {"media_list_data": [{"uri": ""}], "string_map_data": {"Comment": {"value": "caf\u{c3}\u{a9}"}, "Media Owner": {"value": "noor"}, "Time": {"timestamp": T}}}])),
+            ("a/followers_and_following/followers_1.json", json!([{"title": "", "string_list_data": [{"value": "b", "timestamp": T}]}])),
+            ("a/followers_and_following/following.json", json!({"relationships_following": [{"title": "b", "string_list_data": [{"timestamp": T}]}]})),
+            ("a/recent_searches/word_or_phrase_searches.json", json!({"searches_keyword": [{"string_map_data": {"Search": {"value": "ramen"}, "Time": {"timestamp": T}}}]})),
+            ("a/media/posts_1.json", json!([{"media": [{"uri": "x", "creation_timestamp": T, "title": ""}]}])),
+            ("a/media/stories.json", json!({"ig_stories": [{"uri": "x", "creation_timestamp": T}]})),
+            ("a/ads/posts_viewed.json", json!({"impressions_history_posts_seen": [{"string_map_data": {"Author": {"value": "z"}, "Time": {"timestamp": T}}}]})),
+            ("a/personal_information.json", json!({"profile_user": [{"string_map_data": {"Username": {"value": "me.ig"}, "Name": {"value": "Me"}}}]})),
+            ("a/inbox/b_1/message_1.json", json!({"participants": [{"name": "Bo"}, {"name": "Me"}], "title": "Bo", "messages": [
+                {"sender_name": "Me", "timestamp_ms": T * 1000, "content": "hi"}, {"sender_name": "Bo", "timestamp_ms": T * 1000}]})),
+            ("a/inbox/b_1/message_2.json", json!({"participants": [{"name": "Bo"}, {"name": "Me"}], "title": "Bo", "messages": [
+                {"sender_name": "Me", "timestamp_ms": T * 1000}]})),
+        ];
+        for (p, v) in &files {
+            assert_eq!(l.add_value(p, v), Ok(Platform::Instagram), "{p}");
+        }
+        let d = l.finish().remove(0);
+        assert_eq!(d.name, "me.ig");
+        assert_eq!(d.likes[0].1, "noor");
+        assert_eq!(d.comments[0].1, "café");
+        assert_eq!(d.searches[0].1, "ramen");
+        assert_eq!((d.followers.len(), d.following.len(), d.posts.len(), d.stories.len()), (1, 1, 1, 1));
+        assert_eq!((d.chats.len(), d.chats[0].messages.len()), (1, 3));
+        // like + comment like + comment + post + story + 2 sent; views don't count
+        assert_eq!(d.activity.len(), 7);
+    }
+
+    #[test]
+    fn reads_label_values_layout() {
+        let mut l = Loader::default();
+        let v = json!([{"timestamp": T, "media": [], "label_values": [
+            {"label": "URL", "value": "x"},
+            {"title": "Owner", "dict": [{"dict": [{"label": "Name", "value": "Noor A"}, {"label": "Username", "value": "noor"}]}]}]}]);
+        assert_eq!(l.add_value("liked_posts.json", &v), Ok(Platform::Instagram));
+        assert_eq!(l.finish()[0].likes[0].1, "noor");
+    }
+}

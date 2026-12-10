@@ -1,0 +1,59 @@
+# Scrollback
+
+A website that plays your TikTok, Instagram or YouTube data export back as an interactive show. Open a file and the site works out which app it came from, then takes on that app's look and the way it moves.
+
+Written in Rust: the parsing, statistics, animation and drawing are compiled to WebAssembly, and the server is a single Rust binary with the whole site inside.
+
+## Run it
+
+```sh
+rustup target add wasm32-unknown-unknown   # once
+cargo run --release                        # http://localhost:8080
+```
+
+No data to hand? Every platform has a "Play a sample" button.
+
+## What each one does
+
+| | Moves like | Controls |
+|---|---|---|
+| TikTok | a vertical feed, red and cyan splitting with speed | swipe or scroll; double-tap to like |
+| Instagram | stories on a turning cube | tap right or left; hold to pause |
+| YouTube | a player with chapters and a red playhead | tap to pause; double-tap a side to skip; drag the bar |
+
+Everywhere: arrow keys move, `Space` plays or pauses (next page on TikTok), `L` likes, `S` saves the slide as a PNG, `Esc` leaves. Most pages can also be played with: spin the clock, throw the search bubbles, guess your busiest day.
+
+## Which files it reads
+
+Zips, unzipped folders and loose `.json` files, any mix at once.
+
+- **TikTok**: `user_data_tiktok.json`
+- **Instagram**: likes, comments, messages, searches, posts, stories and followers files
+- **YouTube**: `watch-history.json` and `search-history.json` from Google Takeout. Takeout defaults to HTML, so switch History to JSON.
+
+## Privacy
+
+Files are read in the visitor's browser. The server has no route that accepts data, and its content security policy blocks the page from contacting any other site. Reloading the page forgets everything.
+
+## How the numbers work
+
+- **Hours are an estimate.** Exports say when a video started, not how long it was watched. Gaps of up to 5 minutes (TikTok) or 30 minutes (YouTube) count as watching; the last video of a sitting counts as 15 seconds or 4 minutes.
+- **Instagram "moments"** are likes, comments, messages sent, posts and stories. Its export has no full viewing history.
+- **Times** are shown in the visitor's time zone.
+- **Emoji and scripts the fonts lack** (Chinese, Japanese, Korean, Arabic and others) are dropped from names, titles and words.
+
+## Put it online
+
+`target/release/scrollback --public --port 80` serves it from any machine; `$PORT` works too. For a static host, `scrollback --dist DIR` writes plain files instead, but then set the headers from `server/src/main.rs` on the host yourself, or the browser won't enforce the privacy rule above. Use HTTPS in public.
+
+## Code
+
+- `app/src/data/`: one parser per platform
+- `app/src/stats.rs`: the maths
+- `app/src/slides.rs`, `feed.rs`, `gfx.rs`: pages, navigation, drawing and shaders
+- `app/src/web.rs` and `web/site.js`: the two ends of the bridge
+- `server/`: the web server; its build script compiles the app
+
+Tests: `cargo test --workspace`. To save every page as an image without a browser: `cargo run --release -p app -- --demo youtube --export shots`.
+
+`web/gl.js` is miniquad's loader (MIT or Apache-2.0) with a pixel-density cap added. TikTok Sans, Rubik, Roboto Flex and Familjen Grotesk are bundled under the SIL Open Font License; see `app/assets`. Not affiliated with TikTok, Instagram or YouTube.

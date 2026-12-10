@@ -1,0 +1,6 @@
+/target
+
+# Anyone's own data
+user_data*.json
+*-history.json
+*.zip
