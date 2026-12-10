@@ -7,16 +7,19 @@ A website that plays a TikTok, Instagram or YouTube data export back as an inter
 ## Where things stand (11 December 2026)
 
 - The site works and the user loves it.
-- First commit is `dab4dd4` on `master`, local only. There is no remote.
-- **Don't upload anything to GitHub yet.** The user said so explicitly. They wanted to try real Instagram data first, then decide; it now works, so it's worth asking.
+- Everything is committed on `master`, local only. There is no remote. The user says when to commit.
+- **Don't upload anything to GitHub yet.** The user said so explicitly. They wanted to try real Instagram data first, then decide. That now works, so it's worth asking.
 - Their real YouTube export is in `youtube/` (6.4 GB of zips, git-ignored, mostly their own uploaded videos). It loads and plays. Its history came as HTML, so the YouTube parser now reads that as well as JSON.
-- Their real Instagram export is in `Instagram/` (one zip, git-ignored). It loads and plays, and its totals match an independent count.
+- Their real Instagram export is in `Instagram/` (one zip, git-ignored). It loads and plays, its totals matched an independent count, and all 333 of its post and story pictures decode.
+- Added on 11 December 2026: the viewer's own pictures, a page of firsts, "And the little things" (Instagram), and YouTube's comments, live chats, uploads and playlists.
 - The user has requested their TikTok export and is waiting for it.
 
 ## Next
 
-1. Run the user's real exports through the site, and fix any slide that is missing or wrong. YouTube and Instagram are done, except that only the number slides were looked at; the user should check the ones with names, titles, searches and chats. TikTok has only seen made-up data.
-2. Then talk about GitHub. Before any push:
+1. Get the user's verdict on the pages Claude hasn't seen with real data: anything with names, titles, searches, words, chats or their pictures. Claude only looked at number pages, and checked the rest with made-up data. "All time" and 2023 are the fullest periods on Instagram; 2026 has few stories and no posts.
+2. When the TikTok export arrives, compare its file and key names with `data/tiktok.rs` first, then count independently and compare, as was done for the other two. Expect surprises: both real exports broke assumptions.
+3. An idea offered but not answered: more designed letter tiles for YouTube channels, or real channel pictures as an off-by-default option that says what it sends.
+4. Then talk about GitHub. Before any push:
    - Confirm with the user, including public or private.
    - The commit carries the name and email from their git config, which a public repo would expose. Ask whether they want a different email first.
    - Check that no export files are tracked. `.gitignore` covers zips, history and `user_data` files, and the `youtube/`, `Instagram/` and `TikTok/` folders, but **not** an export unzipped anywhere else.
@@ -29,12 +32,15 @@ cargo run --release -- --port 3000   # if 8080 is taken
 cargo run --release -- --public      # reachable from a phone on the same Wi-Fi
 cargo test --workspace
 cargo clippy --workspace --release
+cargo clippy -p app --release --target wasm32-unknown-unknown   # web.rs is only checked here
 
 # Save every slide as a PNG, no browser needed (opens a window while it works)
 cargo run --release -p app -- --demo instagram --export /tmp/shots
 # The same with real files or an unzipped export folder
 cargo run --release -p app -- path/to/export --export /tmp/shots
 ```
+
+To test the real site, drive `chromium-browser --headless=new` over its debugging port from a Node script: set files on `#files`, wait for `body.playing`, and catch exceptions. That caught a bug the tests missed. ffmpeg on this machine can't write H.264, so a generated test video won't play in Chromium.
 
 Needs `rustup target add wasm32-unknown-unknown` once per machine; already done on this one.
 
@@ -66,7 +72,9 @@ Needs `rustup target add wasm32-unknown-unknown` once per machine; already done 
 
 ## Privacy
 
-Exports contain private messages. Keep them out of this folder, never commit them, and never send their contents anywhere. To debug a parser, look at file names, key names and counts rather than message text.
+Exports contain private messages. The user keeps theirs in the git-ignored folders above; never commit them or send their contents anywhere.
+
+To debug a parser, look at file names, key names and counts, not text or pictures. Print only fields known to be safe: a script that tried to mask text with a regex once let real comments through. Delete unpacked copies when done.
 
 ## Getting the data
 
@@ -75,8 +83,8 @@ Menu names vary a little by app version. Times are typical, not guaranteed.
 **Instagram** (under an hour to a day or two)
 1. Profile, menu, Accounts Center, Your information and permissions, Export your information.
 2. Create export, pick the account, Export to device.
-3. Format **JSON** (not HTML), date range **All time**, media quality Low.
-4. Optional, for a faster export: keep only likes, comments, messages, searches, followers and following, posts and stories, and personal information.
+3. Format **JSON** (not HTML), date range **All time**, media quality Medium or better, since the site shows posts and stories.
+4. Optional, for a faster export: keep only likes, comments, messages, searches, followers and following, posts and stories, saved posts, story interactions, and personal information.
 5. Download the zip from the same page when the email arrives. The link expires after a few days.
 
 **YouTube** (minutes to a few hours, the fastest)
