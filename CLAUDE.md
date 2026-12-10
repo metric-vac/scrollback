@@ -8,16 +8,18 @@ A website that plays a TikTok, Instagram or YouTube data export back as an inter
 
 - The site works and the user loves it.
 - First commit is `dab4dd4` on `master`, local only. There is no remote.
-- **Don't upload anything to GitHub yet.** The user said so explicitly. They want to try real Instagram data first, then decide.
-- The user has requested their TikTok export and is waiting for it. They asked how to export from Instagram (steps below).
+- **Don't upload anything to GitHub yet.** The user said so explicitly. They wanted to try real Instagram data first, then decide; it now works, so it's worth asking.
+- Their real YouTube export is in `youtube/` (6.4 GB of zips, git-ignored, mostly their own uploaded videos). It loads and plays. Its history came as HTML, so the YouTube parser now reads that as well as JSON.
+- Their real Instagram export is in `Instagram/` (one zip, git-ignored). It loads and plays, and its totals match an independent count.
+- The user has requested their TikTok export and is waiting for it.
 
 ## Next
 
-1. Run the user's real exports through the site, and fix any slide that is missing or wrong. So far it has only seen made-up data.
+1. Run the user's real exports through the site, and fix any slide that is missing or wrong. YouTube and Instagram are done, except that only the number slides were looked at; the user should check the ones with names, titles, searches and chats. TikTok has only seen made-up data.
 2. Then talk about GitHub. Before any push:
    - Confirm with the user, including public or private.
    - The commit carries the name and email from their git config, which a public repo would expose. Ask whether they want a different email first.
-   - Check that no export files are tracked. `.gitignore` covers `*.zip`, `user_data*.json` and `*-history.json`, but **not** loose JSON from an unzipped Instagram export.
+   - Check that no export files are tracked. `.gitignore` covers zips, history and `user_data` files, and the `youtube/`, `Instagram/` and `TikTok/` folders, but **not** an export unzipped anywhere else.
 
 ## Run and check
 
@@ -46,8 +48,14 @@ Needs `rustup target add wasm32-unknown-unknown` once per machine; already done 
 
 ## Things worth knowing
 
-- Instagram is the least certain parser. Only `liked_posts.json` (`likes_media_likes`, `string_list_data`) was confirmed from published code. The other files and the newer `label_values` layout are from memory, so the parser accepts several shapes. Check it first when real data arrives.
-- TikTok's older layout was confirmed from published code; the newer one was not. YouTube's field names match Google's schema reference.
+- Instagram's parser was checked against a real December 2026 export, which mixes `label_values`, `string_list_data` and `string_map_data` files. Other dates and languages may differ.
+- Pages only claim what the data supports: "kept saying" and "kept coming back to" need something that happened more than once, otherwise the page is left out.
+- `Extra` in `data/mod.rs` holds small habits (posts sent, calls, saves, polls, voice notes, live chats). Instagram shows them on their own page, YouTube on "What you put back in".
+- `data/takeout_csv.rs` recognises YouTube's CSVs by their English column names. Subscriptions are skipped because they have no dates.
+- Instagram repeats itself: `archived_posts.json` can list the same posts as `posts.json` (matched by media file name), and `past_instagram_insights/stories.json` lists every story again. Threads files and ad feedback are skipped on purpose.
+- TikTok is the least certain parser now. Its older layout was confirmed from published code; the newer one was not. YouTube's field names match Google's schema reference.
+- YouTube HTML dates are already in the account's time zone and are used as printed. Only English month names are understood.
+- `site.js` is a plain script: a top-level `const` named like a browser global (`history`, `open`) hides it.
 - Each new drop replaces that platform's earlier data, so several zips from one export must be selected together.
 - macroquad is pinned because `web/gl.js` must match its miniquad version. That file also has one local edit, a 2x cap on pixel density.
 - Shader noise must not use the usual `sin(dot(...))` hash: it broke at large coordinates and left a black wedge across the page.
@@ -71,8 +79,8 @@ Menu names vary a little by app version. Times are typical, not guaranteed.
 
 **YouTube** (minutes to a few hours, the fastest)
 1. takeout.google.com, Deselect all, tick YouTube and YouTube Music.
-2. Under "All YouTube data included", keep only history.
-3. Under "Multiple formats", switch History from HTML to **JSON**. Export as a zip.
+2. Under "All YouTube data included", keep history, comments, live chats and playlists. Leave out videos, which can be gigabytes.
+3. Export as a zip. HTML (the default) and JSON history both work; for an account not in English, pick JSON under "Multiple formats".
 
 **TikTok** (a day to several days)
 1. Settings and privacy, Account, Download your data.

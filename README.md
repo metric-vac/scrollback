@@ -25,11 +25,11 @@ Everywhere: arrow keys move, `Space` plays or pauses (next page on TikTok), `L` 
 
 ## Which files it reads
 
-Zips, unzipped folders and loose `.json` files, any mix at once.
+Zips, unzipped folders and loose files, any mix at once.
 
 - **TikTok**: `user_data_tiktok.json`
-- **Instagram**: likes, comments, messages, searches, posts, stories and followers files
-- **YouTube**: `watch-history.json` and `search-history.json` from Google Takeout. Takeout defaults to HTML, so switch History to JSON.
+- **Instagram**: likes, comments, messages, searches, posts, stories, saved posts, polls and followers files
+- **YouTube**: `watch-history` and `search-history` from Google Takeout, as JSON or the default HTML. HTML needs an account in English, since its dates are written out in words; JSON works in any language. Comments, live chats, uploads and playlists are read from the CSVs beside them.
 
 ## Privacy
 
@@ -38,7 +38,7 @@ Files are read in the visitor's browser. The server has no route that accepts da
 ## How the numbers work
 
 - **Hours are an estimate.** Exports say when a video started, not how long it was watched. Gaps of up to 5 minutes (TikTok) or 30 minutes (YouTube) count as watching; the last video of a sitting counts as 15 seconds or 4 minutes.
-- **Instagram "moments"** are likes, comments, messages sent, posts and stories. Its export has no full viewing history.
+- **Instagram "moments"** are likes, comments, messages sent, poll answers, posts and stories. Its export has no full viewing history.
 - **Times** are shown in the visitor's time zone.
 - **Emoji and scripts the fonts lack** (Chinese, Japanese, Korean, Arabic and others) are dropped from names, titles and words.
 

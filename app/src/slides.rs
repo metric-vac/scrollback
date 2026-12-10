@@ -2,7 +2,7 @@
 //! body is designed for a 693-tall one and centred when there's more room.
 
 use crate::gfx::{Align::*, Face::*, *};
-use crate::data::Platform;
+use crate::data::{Extra, Platform};
 use crate::gfx::{BLACK, RED, WHITE};
 use crate::stats::{Kind, Period, Stats};
 use chrono::{Datelike, NaiveDate};
@@ -33,6 +33,7 @@ pub enum Slide {
     Comments,
     Chats,
     Posts,
+    Extras,
     Type,
     Summary,
 }
@@ -96,14 +97,62 @@ pub fn build(s: &Stats) -> Vec<Page> {
         (Rewatch, s.rewatch.is_some()),
         (Songs, s.top_songs.len() >= 3),
         (Likes, s.likes > 0 && !ig),
-        (Searches, s.top_searches.len() >= 2),
+        (Searches, s.top_searches.len() >= 2 && s.top_searches[0].1 > 1),
         (Comments, s.top_words.len() >= 2),
         (Chats, !s.top_chats.is_empty()),
-        (Posts, s.posts + s.stories + s.shares + s.followers > 0),
+        (Posts, !put_in(s).is_empty()),
+        (Extras, extras(s).len() >= 2),
         (Type, s.total >= 50),
         (Summary, true),
     ];
     show.iter().filter(|x| x.1).map(|x| Page::new(x.0, s.platform)).collect()
+}
+
+/// Rows for the "what you put back in" page: a number and what it counts.
+fn put_in(s: &Stats) -> Vec<(u64, &'static str)> {
+    let n = |n: u64, one, many| (n, if n == 1 { one } else { many });
+    let mut rows = match s.platform {
+        Platform::YouTube => vec![
+            n(s.posts as u64, "video uploaded", "videos uploaded"),
+            n(s.comments as u64, "comment left", "comments left"),
+            n(s.extra(Extra::LiveChat), "live chat message", "live chat messages"),
+            n(s.extra(Extra::Saved), "video saved to a playlist", "videos saved to playlists"),
+        ],
+        p => vec![
+            if p == Platform::Instagram { n(s.posts as u64, "post shared", "posts shared") } else { n(s.posts as u64, "video posted", "videos posted") },
+            n(s.stories as u64, "story shared", "stories shared"),
+            n(s.post_likes, "like on them", "likes on them"),
+            n(s.shares as u64, "video shared with someone", "videos shared with someone"),
+            n(s.followers as u64, "new follower", "new followers"),
+            n(s.following as u64, "account followed", "accounts followed"),
+        ],
+    };
+    rows.retain(|r| r.0 > 0);
+    rows.truncate(4);
+    rows
+}
+
+/// Rows for Instagram's small habits.
+fn extras(s: &Stats) -> Vec<(u64, &'static str)> {
+    if s.platform != Platform::Instagram {
+        return vec![];
+    }
+    let n = |e, one, many| (s.extra(e), if s.extra(e) == 1 { one } else { many });
+    let minutes = s.extra(Extra::Call) / 60;
+    let mut rows = vec![
+        n(Extra::Sent, "post sent to friends", "posts sent to friends"),
+        match minutes {
+            1 => (1, "minute on calls"),
+            m if m < 120 => (m, "minutes on calls"),
+            m => ((m + 30) / 60, "hours on calls"),
+        },
+        n(Extra::Saved, "post saved for later", "posts saved for later"),
+        n(Extra::Vote, "poll or quiz answered", "polls and quizzes answered"),
+        n(Extra::Voice, "voice note sent", "voice notes sent"),
+    ];
+    rows.retain(|r| r.0 > 0);
+    rows.truncate(4);
+    rows
 }
 
 fn human(secs: i64) -> String {
@@ -169,7 +218,7 @@ impl Page {
                     Intro | Summary => logo,
                     Total | Binge | Chats | Rewatch => red,
                     Time | Searches | Type | Creators => cyan,
-                    Weekday | Likes | Posts | Songs => white,
+                    Weekday | Likes | Posts | Songs | Extras => white,
                     Clock | Comments => dark,
                     Calendar => black,
                 }
@@ -186,7 +235,7 @@ impl Page {
                     Intro | Summary => sunset,
                     Total | Searches | Posts => dusk,
                     Creators | Calendar | Songs => night,
-                    Weekday | Comments | Time => paper,
+                    Weekday | Comments | Time | Extras => paper,
                     Clock | Chats | Binge => sunset,
                     Likes | Type | Rewatch => rose,
                 }
@@ -230,6 +279,8 @@ impl Page {
             Comments => "Your most used words, with filler like \"the\" left out.".into(),
             Chats => "Messages in both directions.".into(),
             Posts if s.platform == Platform::Instagram => "Counted from your posts, stories and followers files.".into(),
+            Posts if s.platform == Platform::YouTube => "From the comments, uploads and playlists in your export.".into(),
+            Extras => "From your messages, saved posts and story replies.".into(),
             Posts => "Likes are the totals at the time of your export.".into(),
             Type => "Based on the habit that stands out most in your data.".into(),
         }
@@ -257,7 +308,10 @@ impl Page {
             Searches => format!("Your top searches: {}.", list(&s.top_searches)),
             Comments => format!("Your most used words in comments: {}.", list(&s.top_words)),
             Chats => format!("The people you messaged most: {}.", list(&s.top_chats)),
-            Posts => format!("{}, {}, {}.", plural(s.posts, "post"), plural(s.followers, "new follower"), plural(s.shares, "share")),
+            Posts | Extras => {
+                let rows = if self.slide == Posts { put_in(s) } else { extras(s) };
+                rows.iter().map(|(n, what)| format!("{} {what}", commas(*n))).collect::<Vec<_>>().join(", ") + "."
+            }
             Type => format!("Your scroll type: {}. {}", s.kind.name(s.platform).join(" "), reason(s)),
             Summary => "The whole year on one card. Press S to save it.".into(),
         }
@@ -334,7 +388,8 @@ impl Page {
             Slide::Searches => self.searches(c, s, ptr, &t),
             Slide::Comments => self.comments(c, s, &t),
             Slide::Chats => self.chats(c, s, &t),
-            Slide::Posts => self.posts(c, s, &t),
+            Slide::Posts => self.rows(c, ["What you put", "back in"], &put_in(s), &t),
+            Slide::Extras => self.rows(c, ["And the", "little things"], &extras(s), &t),
             Slide::Type => self.kind(c, s, ptr, &t),
             Slide::Summary => self.summary(c, s, ptr, clean),
         }
@@ -496,7 +551,7 @@ impl Page {
         c.text(&now, L, y, size, Big, Left, fade(WHITE, prog(age, 0.15, 0.2)));
         let what = if gram { "times" } else if s.total == 1 { "video" } else { "videos" };
         c.reveal(what, L, y + under(&total, size), 30.0, Bold, Left, t, age - 0.3);
-        let day = if c.platform == Platform::YouTube { "you pressed play" } else { "you opened the app" };
+        let day = if c.platform == Platform::YouTube { "you pressed play" } else { "you were active" };
         let mut line = format!("That's {} a day on the {} {day}.", commas(s.per_day() as u64), plural(s.active_days, "day"));
         if s.streak > 2 {
             line += &format!(" Your longest run was {} in a row.", plural(s.streak, "day"));
@@ -910,24 +965,11 @@ impl Page {
         None
     }
 
-    fn posts(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
+    /// Up to four big numbers, counting up.
+    fn rows(&mut self, c: &Canvas, title: [&str; 2], rows: &[(u64, &str)], t: &Theme) -> Option<Act> {
         let age = self.age;
-        c.reveal("What you put", L, 92.0, 36.0, Bold, Left, t, age - 0.1);
-        c.reveal("back in", L, 132.0, 36.0, Bold, Left, t, age - 0.18);
-        let rows = [
-            (s.posts as u64, match (s.platform, s.posts) {
-                (Platform::Instagram, 1) => "post shared",
-                (Platform::Instagram, _) => "posts shared",
-                (_, 1) => "video posted",
-                _ => "videos posted",
-            }),
-            (s.stories as u64, "stories shared"),
-            (s.post_likes, "likes on them"),
-            (s.shares as u64, "videos shared with someone"),
-            (s.followers as u64, "new followers"),
-            (s.following as u64, "accounts followed"),
-        ];
-        let rows: Vec<_> = rows.into_iter().filter(|r| r.0 > 0).take(4).collect();
+        c.reveal(title[0], L, 92.0, 36.0, Bold, Left, t, age - 0.1);
+        c.reveal(title[1], L, 132.0, 36.0, Bold, Left, t, age - 0.18);
         for (i, (n, what)) in rows.iter().enumerate() {
             let a = age - 0.35 - i as f32 * 0.15;
             let y = 204.0 + i as f32 * 100.0;

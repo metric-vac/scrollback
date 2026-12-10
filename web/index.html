@@ -22,7 +22,7 @@
       <p id="status" role="status">Zips, folders and .json files all work. They're read in this browser and never uploaded.</p>
       <div id="progress" hidden><span></span></div>
     </div>
-    <input id="files" type="file" multiple accept=".json,.zip,application/json,application/zip" hidden>
+    <input id="files" type="file" multiple accept=".json,.html,.csv,.zip,application/json,text/html,text/csv,application/zip" hidden>
   </header>
 
   <div class="bands">
@@ -55,7 +55,7 @@
       <div class="panel" id="p-youtube">
         <ol>
           <li>At <a href="https://takeout.google.com/" target="_blank" rel="noopener">Google Takeout</a>, deselect all, then tick YouTube and YouTube Music.</li>
-          <li>Under Multiple formats, switch History from HTML to JSON.</li>
+          <li>Under All YouTube data included, keep history, comments and playlists. Your own uploads can add gigabytes.</li>
           <li>Create the export as a zip and drop it here.</li>
         </ol>
         <button class="play" type="button">Play a sample</button>

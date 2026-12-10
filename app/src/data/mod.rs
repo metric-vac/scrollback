@@ -1,6 +1,7 @@
 //! Recognises export files and gathers them into one [`Dataset`] per platform.
 
 mod instagram;
+mod takeout_csv;
 mod tiktok;
 mod youtube;
 
@@ -23,6 +24,24 @@ impl Platform {
     pub fn slug(self) -> &'static str {
         ["tiktok", "instagram", "youtube"][self as usize]
     }
+}
+
+/// Smaller habits that only some exports record.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Extra {
+    /// Posts sent to someone in a message.
+    Sent,
+    /// Counted in seconds.
+    Call,
+    Saved,
+    /// Polls, quizzes, sliders and questions answered.
+    Vote,
+    Voice,
+    LiveChat,
+}
+
+impl Extra {
+    pub const COUNT: usize = 6;
 }
 
 pub struct Chat {
@@ -59,6 +78,8 @@ pub struct Dataset {
     pub posts: Vec<(NaiveDateTime, u64)>,
     pub stories: Vec<NaiveDateTime>,
     pub chats: Vec<Chat>,
+    /// With how many, or how long.
+    pub extras: Vec<(NaiveDateTime, Extra, u32)>,
 }
 
 impl Dataset {
@@ -79,6 +100,7 @@ impl Dataset {
             posts: vec![],
             stories: vec![],
             chats: vec![],
+            extras: vec![],
         }
     }
 
@@ -119,7 +141,7 @@ impl Dataset {
 #[derive(Debug, PartialEq)]
 pub enum Reject {
     NotJson,
-    /// Valid JSON, but not from a platform we know.
+    /// Readable, but not from a platform we know.
     Unknown,
 }
 
@@ -135,8 +157,21 @@ impl Loader {
     /// `path` is the file's name, with folders when they're known.
     pub fn add(&mut self, path: &str, bytes: &[u8]) -> Result<Platform, Reject> {
         let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        if bytes.trim_ascii_start().starts_with(b"<") {
+            return self.add_youtube(|d| youtube::read_html(&String::from_utf8_lossy(bytes), d));
+        }
+        if path.to_lowercase().ends_with(".csv") {
+            return self.add_youtube(|d| takeout_csv::read(&String::from_utf8_lossy(bytes), d));
+        }
         let root: Value = serde_json::from_slice(bytes).map_err(|_| Reject::NotJson)?;
         self.add_value(path, &root)
+    }
+
+    /// HTML and CSV only ever come from YouTube. `read` says if it knew the file.
+    fn add_youtube(&mut self, read: impl FnOnce(&mut Dataset) -> bool) -> Result<Platform, Reject> {
+        // An empty dataset left behind by an unknown file is dropped in `finish`.
+        let known = read(self.youtube.get_or_insert_with(|| Dataset::new(Platform::YouTube)));
+        if known { Ok(Platform::YouTube) } else { Err(Reject::Unknown) }
     }
 
     pub fn add_value(&mut self, path: &str, root: &Value) -> Result<Platform, Reject> {

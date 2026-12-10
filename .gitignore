@@ -3,4 +3,10 @@
 # Anyone's own data
 user_data*.json
 *-history.json
+*-history.html
+/youtube/
+/Instagram/
+/instagram/
+/TikTok/
+/tiktok/
 *.zip

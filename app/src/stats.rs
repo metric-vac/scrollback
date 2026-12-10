@@ -1,6 +1,6 @@
 //! Turns a [`Dataset`] into the numbers the slides show.
 
-use crate::data::{Dataset, Platform, View};
+use crate::data::{Dataset, Extra, Platform, View};
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -111,6 +111,8 @@ pub struct Stats {
     pub post_likes: u64,
     pub followers: usize,
     pub following: usize,
+    /// Totals by [`Extra`].
+    pub extras: [u64; Extra::COUNT],
     pub kind: Kind,
 }
 
@@ -182,6 +184,11 @@ impl Stats {
         rewatch.retain(|r| r.2 > 2);
         let songs: Vec<_> = d.songs.iter().filter(|v| period.has(&v.at)).collect();
 
+        let mut extras = [0; Extra::COUNT];
+        for (_, e, n) in d.extras.iter().filter(|e| period.has(&e.0)) {
+            extras[*e as usize] += *n as u64;
+        }
+
         let mut s = Stats {
             platform: d.platform,
             name: printable(&d.name),
@@ -208,7 +215,12 @@ impl Stats {
             searches: searches.len(),
             top_searches: top(searches.iter().map(|s| printable(s).to_lowercase()), 11),
             comments: comments.len(),
-            top_words: top(comments.iter().flat_map(|c| words(c)), 6),
+            top_words: {
+                // Said once isn't a habit.
+                let mut w = top(comments.iter().flat_map(|c| words(c)), 6);
+                w.retain(|w| w.1 > 1);
+                w
+            },
             sent,
             received,
             top_chats: chats,
@@ -217,6 +229,7 @@ impl Stats {
             post_likes: posts.iter().map(|p| p.1).sum(),
             followers: count(&d.followers),
             following: count(&d.following),
+            extras,
             kind: Kind::Regular,
         };
         s.kind = s.classify();
@@ -231,6 +244,9 @@ impl Stats {
     }
     pub fn peak_hour(&self) -> usize {
         argmax(&self.hours)
+    }
+    pub fn extra(&self, e: Extra) -> u64 {
+        self.extras[e as usize]
     }
     pub fn peak_weekday(&self) -> usize {
         argmax(&self.weekdays)

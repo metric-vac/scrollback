@@ -64,7 +64,7 @@ async function saveImage(pixels, w, h) {
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
 }
 
-/* ---- finding the JSON --------------------------------------------------- */
+/* ---- finding the data ---------------------------------------------------- */
 
 /** Lists a zip's entries by reading only its index, so huge exports are fine. */
 async function zipEntries(file) {
@@ -133,11 +133,11 @@ async function walk(entry, out) {
 }
 
 // Google puts everything else you export in the same zip. Leave it alone.
-const relevant = (path) => /\.json$/i.test(path) && (!/(^|\/)takeout\//i.test(path) || /youtube/i.test(path));
+const historyPage = /(watch|search)-history\.html$/i;
+const relevant = (path) => (/\.(json|csv)$/i.test(path) || historyPage.test(path)) && (!/(^|\/)takeout\//i.test(path) || /youtube/i.test(path));
 
 /** Why a file can't be used, when its name already says so. */
 function complaint(path) {
-  if (/(watch|search)-history\.html$/i.test(path)) return "That YouTube history is HTML. Export it again and, under Multiple formats, set History to JSON.";
   if (/(liked_posts|start_here|post_comments_1|followers_1)\.html$/i.test(path)) return "That Instagram export is HTML. Request it again with JSON as the format.";
   if (/(watch history|browsing history|user_data.*|comments?)\.txt$/i.test(path)) return "That TikTok export is TXT. Request it again and choose JSON.";
   if (/\.(tgz|tar\.gz)$/i.test(path)) return "That's a .tgz archive. Unpack it first, or export again as a zip.";
@@ -194,6 +194,7 @@ async function readAll(items) {
       try { data = await job.bytes(); } catch { hint ??= `${job.path} couldn't be read. Try downloading the export again.`; continue; }
       const code = rust.sb_add(...give(rust, new TextEncoder().encode(job.path)), ...give(rust, data));
       if (code >= 0 && opened === null) open(PLATFORMS[opened = code]);
+      if (code === -2 && historyPage.test(job.path)) hint ??= "That YouTube history is HTML with dates in a form this site can't read. Export it again and, under Multiple formats, set History to JSON.";
       if (code === -1) hint ??= `${job.path} isn't valid JSON. Try downloading the export again.`;
     }
     bar.firstElementChild.style.transform = "scaleX(1)";

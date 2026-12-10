@@ -4,22 +4,26 @@
 //! key or path and then read field by field from whichever layout it uses:
 //! `string_list_data`, `string_map_data`, or the newer `label_values`.
 
-use super::{Chat, Dataset, Platform};
+use super::{Chat, Dataset, Extra, Platform};
 use crate::clock;
 use chrono::NaiveDateTime;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Likes,
     /// Counts toward activity only.
     Tap,
+    Votes,
+    Saved,
     Comments,
     Followers,
     Following,
     Searches,
     Posts,
+    /// Often the same posts again.
+    Archived,
     Stories,
     Profile,
 }
@@ -28,11 +32,16 @@ fn classify(name: &str) -> Option<Kind> {
     let n = name.to_lowercase();
     let has = |s: &str| n.contains(s);
     Some(match () {
+        // Insights list every story again. Threads has its own followers,
+        // likes and posts. Ad feedback is about other people's posts.
+        _ if has("insights") || has("text_post_app") || has("interested") || has("filtered") => return None,
+        _ if has("archived_post") => Kind::Archived,
         _ if has("liked_comments") || has("comment_likes") => Kind::Tap,
         _ if has("story_likes") || has("liked_posts") || has("media_likes") => Kind::Likes,
-        _ if has("polls") || has("quizzes") || has("emoji_sliders") || has("questions") => Kind::Tap,
+        _ if has("polls") || has("quizzes") || has("emoji_sliders") || has("questions") => Kind::Votes,
         _ if has("comments") => Kind::Comments,
         _ if has("searches") => Kind::Searches,
+        _ if has("saved_posts") || has("saved_media") => Kind::Saved,
         _ if has("viewed") || has("seen") || has("watched") || has("saved") || has("suggested") || has("unfollowed") => return None,
         _ if has("hashtag") || has("pending") || has("blocked") || has("close_friends") || has("requests") => return None,
         // The file name wins over the folder, which is "followers_and_following".
@@ -53,6 +62,19 @@ fn is_entry(v: &Value) -> bool {
 
 fn is_chat(v: &Value) -> bool {
     v.get("participants").is_some_and(Value::is_array) && v.get("messages").is_some_and(Value::is_array)
+}
+
+/// The file names of everything attached to an entry.
+fn media(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Array(a) => a.iter().for_each(|x| media(x, out)),
+        Value::Object(m) => {
+            let uri = m.get("uri").and_then(Value::as_str).filter(|u| !u.is_empty());
+            out.extend(uri.map(|u| u.rsplit('/').next().unwrap_or(u).to_string()));
+            m.values().for_each(|x| media(x, out));
+        }
+        _ => {}
+    }
 }
 
 /// The lists in a file with the key each sits under ("" for a top-level list).
@@ -127,7 +149,18 @@ fn typed(v: &Value, label: &str) -> Option<String> {
         })
 }
 
-type Message = (NaiveDateTime, String);
+/// When, from whom, and what it carried besides text.
+type Message = (NaiveDateTime, String, Option<(Extra, u32)>);
+
+fn carried(m: &Value) -> Option<(Extra, u32)> {
+    if let Some(secs) = m.get("call_duration").and_then(Value::as_u64) {
+        return Some((Extra::Call, secs as u32));
+    }
+    let has = |k: &str| m.get(k).is_some();
+    // A shared profile or link has no original owner.
+    let post = m.get("share").is_some_and(|s| s.get("original_content_owner").is_some());
+    if post { Some((Extra::Sent, 1)) } else { has("audio_files").then_some((Extra::Voice, 1)) }
+}
 
 #[derive(Default)]
 pub struct Parts {
@@ -135,6 +168,8 @@ pub struct Parts {
     /// Chats use display names, not usernames.
     display: String,
     data: Option<Dataset>,
+    post_media: HashSet<String>,
+    archived: Vec<(NaiveDateTime, Vec<String>)>,
     /// Long conversations are split over several files with the same title.
     chats: HashMap<String, Vec<Message>>,
     seen_in: HashMap<String, u32>,
@@ -146,8 +181,14 @@ impl Parts {
             self.chat(path, root);
             return;
         }
+        if path.contains("/threads/") {
+            return;
+        }
         let file = path.rsplit('/').next().unwrap_or(path);
         for (key, list) in lists(root) {
+            if key.contains("text_post_app") || key.contains("insights") {
+                continue;
+            }
             if let Some(kind) = classify(key).or_else(|| classify(file)) {
                 self.list(kind, list);
             }
@@ -165,7 +206,7 @@ impl Parts {
         // Two friends can share a display name, but not a folder.
         let folder = path.rsplit_once('/').map_or("", |p| p.0);
         let msgs = root["messages"].as_array().into_iter().flatten();
-        let msgs = msgs.filter_map(|m| Some((when(m)?, filled(m.get("sender_name"))?)));
+        let msgs = msgs.filter_map(|m| Some((when(m)?, filled(m.get("sender_name"))?, carried(m))));
         self.chats.entry(format!("{folder}\n{title}")).or_default().extend(msgs);
     }
 
@@ -183,11 +224,26 @@ impl Parts {
             match kind {
                 Kind::Likes => d.likes.push((at, account(v))),
                 Kind::Tap => d.activity.push(at),
+                Kind::Votes => {
+                    d.activity.push(at);
+                    d.extras.push((at, Extra::Vote, 1));
+                }
+                Kind::Saved => d.extras.push((at, Extra::Saved, 1)),
                 Kind::Comments => d.comments.extend(typed(v, "Comment").map(|c| (at, c))),
                 Kind::Searches => d.searches.extend(typed(v, "Search").or_else(|| filled(v.get("title"))).map(|c| (at, c))),
                 Kind::Followers => d.followers.push(at),
                 Kind::Following => d.following.push(at),
-                Kind::Posts => d.posts.push((at, 0)),
+                Kind::Posts => {
+                    let mut files = vec![];
+                    media(v, &mut files);
+                    self.post_media.extend(files);
+                    d.posts.push((at, 0));
+                }
+                Kind::Archived => {
+                    let mut files = vec![];
+                    media(v, &mut files);
+                    self.archived.push((at, files));
+                }
                 Kind::Stories => d.stories.push(at),
                 Kind::Profile => {}
             }
@@ -196,13 +252,20 @@ impl Parts {
 
     pub fn build(self) -> Dataset {
         let mut d = self.data.unwrap_or_else(|| Dataset::new(Platform::Instagram));
+        let fresh = self.archived.into_iter().filter(|(_, files)| !files.iter().any(|f| self.post_media.contains(f)));
+        d.posts.extend(fresh.map(|(at, _)| (at, 0)));
         // The owner is in every conversation; with a single chat, guess nothing.
         let everywhere = self.seen_in.iter().max_by_key(|(_, n)| **n).filter(|(_, n)| **n > 1).map(|(p, _)| p.clone());
         let me = if self.seen_in.contains_key(&self.display) { self.display } else { everywhere.unwrap_or_default() };
         for (key, msgs) in self.chats {
             let with = key.split_once('\n').map_or("", |k| k.1).to_string();
-            let messages = msgs.into_iter().map(|(t, from)| (t, if me.is_empty() { from != with } else { from == me }));
-            let messages = messages.collect();
+            let mut messages = vec![];
+            for (t, from, extra) in msgs {
+                let mine = if me.is_empty() { from != with } else { from == me };
+                messages.push((t, mine));
+                // A call belongs to everyone on it; the rest only to the sender.
+                d.extras.extend(extra.filter(|e| mine || e.0 == Extra::Call).map(|(e, n)| (t, e, n)));
+            }
             d.chats.push(Chat { with, messages });
         }
         d.name = self.username;
@@ -260,5 +323,29 @@ mod tests {
             {"title": "Owner", "dict": [{"dict": [{"label": "Name", "value": "Noor A"}, {"label": "Username", "value": "noor"}]}]}]}]);
         assert_eq!(l.add_value("liked_posts.json", &v), Ok(Platform::Instagram));
         assert_eq!(l.finish()[0].likes[0].1, "noor");
+    }
+
+    #[test]
+    fn counts_repeated_posts_and_stories_once() {
+        let mut l = Loader::default();
+        let archived = |uri: &str| json!({"media": [{"uri": uri, "creation_timestamp": T}], "title": "", "creation_timestamp": T + 9});
+        let story = json!({"string_map_data": {"Creation Timestamp": {"value": "", "timestamp": T}}});
+        let person = json!({"title": "b", "string_list_data": [{"value": "b", "timestamp": T}]});
+        let rated = json!({"timestamp": T, "media": [], "label_values": [{"label": "Feedback", "value": "x"}]});
+        let files = [
+            ("a/media/archived_posts.json", json!({"ig_archived_post_media": [archived("media/archived_posts/1.jpg"), archived("media/archived_posts/2.jpg")]})),
+            ("a/media/posts.json", json!([{"timestamp": T, "media": [], "label_values": [{"label": "Media", "media": [{"uri": "media/posts/1.jpg"}]}]}])),
+            ("a/media/stories.json", json!({"ig_stories": [{"uri": "s", "creation_timestamp": T}]})),
+            ("a/past_instagram_insights/stories.json", json!({"organic_insights_stories": [story]})),
+            ("a/followers_and_following/followers_1.json", json!([person])),
+            ("a/threads/followers.json", json!({"text_post_app_text_post_app_followers": [person]})),
+            ("followers.json", json!({"text_post_app_text_post_app_followers": [person]})),
+            ("a/ads/posts_you're_not_interested_in.json", json!([rated])),
+        ];
+        for (p, v) in &files {
+            assert_eq!(l.add_value(p, v), Ok(Platform::Instagram), "{p}");
+        }
+        let d = l.finish().remove(0);
+        assert_eq!((d.posts.len(), d.stories.len(), d.followers.len()), (2, 1, 1));
     }
 }

@@ -122,6 +122,7 @@ fn instagram() -> Vec<(&'static str, Value)> {
     let people = ["Noor", "Theo", "Ines", "Kai", "Book club"];
     let inbox = ["inbox/noor_1/message_1.json", "inbox/theo_2/message_1.json", "inbox/ines_3/message_1.json", "inbox/kai_4/message_1.json", "inbox/bookclub_5/message_1.json"];
     let (mut likes, mut comments, mut searches, mut posts, mut stories, mut fans) = (vec![], vec![], vec![], vec![], vec![], vec![]);
+    let mut saved = vec![];
     let mut chats: Vec<Vec<Value>> = vec![vec![]; people.len()];
     let (_, mut day, end) = span();
     while day <= end {
@@ -139,6 +140,15 @@ fn instagram() -> Vec<(&'static str, Value)> {
             for k in 0..r.n(7) as i64 {
                 let from = if r.f() < 0.5 { "Sam Sample" } else { people[who] };
                 chats[who].push(json!({"sender_name": from, "timestamp_ms": (t + k * 40) * 1000, "content": "..."}));
+                if r.f() < 0.06 {
+                    chats[who].push(json!({"sender_name": from, "timestamp_ms": (t + k * 40 + 5) * 1000, "share": {"link": "", "original_content_owner": "x"}}));
+                }
+            }
+            if r.f() < 0.1 {
+                saved.push(json!({"title": "x", "string_map_data": {"Saved on": {"timestamp": t}}}));
+            }
+            if r.f() < 0.02 {
+                chats[who].push(json!({"sender_name": people[who], "timestamp_ms": (t + 900) * 1000, "call_duration": 120 + r.n(1500)}));
             }
             if r.f() < 0.12 {
                 comments.push(json!({"string_map_data": {"Comment": {"value": r.pick(&lines)}, "Time": {"timestamp": t}}}));
@@ -162,6 +172,7 @@ fn instagram() -> Vec<(&'static str, Value)> {
         ("liked_posts.json", json!({"likes_media_likes": likes})),
         ("post_comments_1.json", Value::Array(comments)),
         ("word_or_phrase_searches.json", json!({"searches_keyword": searches})),
+        ("saved_posts.json", json!({"saved_saved_media": saved})),
         ("posts_1.json", Value::Array(posts)),
         ("stories.json", json!({"ig_stories": stories})),
         ("followers_1.json", Value::Array(fans)),

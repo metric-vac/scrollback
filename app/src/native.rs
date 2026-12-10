@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 const HELP: &str = "\
 Usage: app (FILES... | --demo PLATFORM) [--year YEAR|all] [--export DIR] [--reduced-motion]
 
-FILES are JSON exports, or unzipped export folders. PLATFORM is tiktok, instagram or youtube.";
+FILES are JSON exports, YouTube HTML and CSV files, or unzipped export folders. PLATFORM is tiktok, instagram or youtube.";
 
 #[derive(Default)]
 struct Args {
@@ -49,7 +49,7 @@ fn add(loader: &mut Loader, path: &Path) {
     if path.is_dir() {
         let mut entries: Vec<_> = std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| e.path()).collect();
         entries.sort();
-        entries.iter().filter(|p| p.is_dir() || p.extension().is_some_and(|e| e == "json")).for_each(|p| add(loader, p));
+        entries.iter().filter(|p| p.is_dir() || p.extension().is_some_and(|e| e == "json" || e == "html" || e == "csv")).for_each(|p| add(loader, p));
         return;
     }
     match std::fs::read(path) {
