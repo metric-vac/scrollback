@@ -11,8 +11,6 @@ rustup target add wasm32-unknown-unknown   # once
 cargo run --release                        # http://localhost:8080
 ```
 
-No data to hand? Every platform has a "Play a sample" button.
-
 ## What each one does
 
 | | Moves like | Controls |
@@ -28,7 +26,7 @@ Everywhere: arrow keys move, `Space` plays or pauses (next page on TikTok), `L` 
 Zips, unzipped folders and loose files, any mix at once.
 
 - **TikTok**: `user_data_tiktok.json`
-- **Instagram**: likes, comments, messages, searches, posts, stories, saved posts, polls and followers files
+- **Instagram**: likes, comments, messages, searches, posts, stories, saved posts, polls and followers files, plus the photos and videos you posted yourself. Pictures from messages are never opened
 - **YouTube**: `watch-history` and `search-history` from Google Takeout, as JSON or the default HTML. HTML needs an account in English, since its dates are written out in words; JSON works in any language. Comments, live chats, uploads and playlists are read from the CSVs beside them.
 
 ## Privacy

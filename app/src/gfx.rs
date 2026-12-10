@@ -3,6 +3,8 @@
 use crate::data::Platform;
 use macroquad::models::Vertex;
 use macroquad::prelude::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 pub const BLACK: Color = hex(0x000000);
@@ -81,6 +83,8 @@ pub struct Assets {
     fonts: [[Font; 4]; 3],
     backdrops: [Material; 3],
     split: Material,
+    /// The viewer's own pictures by path, and when each arrived.
+    photos: RefCell<HashMap<String, (Texture2D, f64)>>,
 }
 
 const VERTEX: &str = "#version 100
@@ -259,7 +263,19 @@ impl Assets {
             backdrops: [LIQUID, GRADIENT, PLAY]
                 .map(|f| material(f, vec![u4("bg"), u4("blob_a"), u4("blob_b"), u4("overlap"), u4("size"), u2("lean"), u2("tuck")])),
             split: material(SPLIT, vec![u2("offset")]),
+            photos: RefCell::default(),
         }
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn add_photo(&self, path: String, w: u16, h: u16, rgba: &[u8]) {
+        let tex = Texture2D::from_rgba8(w, h, rgba);
+        tex.set_filter(FilterMode::Linear);
+        self.photos.borrow_mut().insert(path, (tex, get_time()));
+    }
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn clear_photos(&self) {
+        self.photos.borrow_mut().clear();
     }
 
     /// Draws the finished frame to the window. `offset` is in UV units.
@@ -486,6 +502,52 @@ impl Canvas<'_> {
             (0..=n).map(move |i| vec2(cx, cy) + Vec2::from_angle(a0 + FRAC_PI_2 * i as f32 / n as f32) * r)
         });
         self.fan(vec2(x + w / 2.0, y + h / 2.0), rim, c);
+    }
+
+    /// A rounded card turned by `tilt` around its centre.
+    #[allow(clippy::too_many_arguments)]
+    pub fn card(&self, at: Vec2, w: f32, h: f32, r: f32, tilt: f32, c: Color) {
+        self.panel(at, vec2(w, h), r, tilt, c, None);
+    }
+
+    /// One of the viewer's pictures, cropped to fill a card. It fades in over
+    /// whatever is underneath; until it has loaded this draws nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn photo(&self, path: &str, at: Vec2, w: f32, h: f32, r: f32, tilt: f32, c: Color) {
+        let photos = self.assets.photos.borrow();
+        if let Some((tex, since)) = photos.get(path) {
+            let k = prog((get_time() - since) as f32, 0.0, 0.5);
+            self.panel(at, vec2(w, h), r, tilt, fade(c, k), Some(tex));
+        }
+    }
+
+    fn panel(&self, at: Vec2, size: Vec2, r: f32, tilt: f32, c: Color, tex: Option<&Texture2D>) {
+        if c.a <= 0.003 || size.min_element() <= 0.0 {
+            return;
+        }
+        // The share of the picture that shows, centred.
+        let crop = tex.map_or(Vec2::ONE, |t| {
+            let k = (size.x / size.y) / (t.width() / t.height());
+            vec2(k.min(1.0), (1.0 / k).min(1.0))
+        });
+        let spin = Vec2::from_angle(tilt);
+        let v = |q: Vec2| {
+            let p = self.p(at.x, at.y) + spin.rotate(q) * self.u;
+            let uv = q / size * crop + 0.5;
+            Vertex::new(p.x, p.y, 0.0, uv.x, uv.y, c)
+        };
+        let half = size / 2.0 - r;
+        let n = if r > 0.0 { self.segments(r) / 4 + 1 } else { 0 };
+        let mut vertices = vec![v(Vec2::ZERO)];
+        for (sx, sy, a0) in [(1.0, -1.0, -FRAC_PI_2), (1.0, 1.0, 0.0), (-1.0, 1.0, FRAC_PI_2), (-1.0, -1.0, PI)] {
+            for i in 0..=n {
+                let a = a0 + FRAC_PI_2 * i as f32 / n.max(1) as f32;
+                vertices.push(v(half * vec2(sx, sy) + Vec2::from_angle(a) * r));
+            }
+        }
+        let n = vertices.len() as u16 - 1;
+        let indices = (0..n).flat_map(|i| [0, i + 1, (i + 1) % n + 1]).collect();
+        draw_mesh(&Mesh { vertices, indices, texture: tex.cloned() });
     }
 
     fn segments(&self, r: f32) -> usize {

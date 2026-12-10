@@ -4,7 +4,7 @@
 //! key or path and then read field by field from whichever layout it uses:
 //! `string_list_data`, `string_map_data`, or the newer `label_values`.
 
-use super::{Chat, Dataset, Extra, Platform};
+use super::{Chat, Dataset, Extra, Picture, Platform};
 use crate::clock;
 use chrono::NaiveDateTime;
 use serde_json::Value;
@@ -64,17 +64,22 @@ fn is_chat(v: &Value) -> bool {
     v.get("participants").is_some_and(Value::is_array) && v.get("messages").is_some_and(Value::is_array)
 }
 
-/// The file names of everything attached to an entry.
+/// The paths of everything attached to an entry.
 fn media(v: &Value, out: &mut Vec<String>) {
     match v {
         Value::Array(a) => a.iter().for_each(|x| media(x, out)),
         Value::Object(m) => {
             let uri = m.get("uri").and_then(Value::as_str).filter(|u| !u.is_empty());
-            out.extend(uri.map(|u| u.rsplit('/').next().unwrap_or(u).to_string()));
+            out.extend(uri.map(String::from));
             m.values().for_each(|x| media(x, out));
         }
         _ => {}
     }
+}
+
+/// Posts and their archived copies can sit in different folders.
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// The lists in a file with the key each sits under ("" for a top-level list).
@@ -236,15 +241,21 @@ impl Parts {
                 Kind::Posts => {
                     let mut files = vec![];
                     media(v, &mut files);
-                    self.post_media.extend(files);
+                    self.post_media.extend(files.iter().map(|f| file_name(f).to_string()));
                     d.posts.push((at, 0));
+                    d.pictures.push(Picture { at, path: files.into_iter().next().unwrap_or_default(), story: false });
                 }
                 Kind::Archived => {
                     let mut files = vec![];
                     media(v, &mut files);
                     self.archived.push((at, files));
                 }
-                Kind::Stories => d.stories.push(at),
+                Kind::Stories => {
+                    let mut files = vec![];
+                    media(v, &mut files);
+                    d.stories.push(at);
+                    d.pictures.push(Picture { at, path: files.into_iter().next().unwrap_or_default(), story: true });
+                }
                 Kind::Profile => {}
             }
         }
@@ -252,8 +263,13 @@ impl Parts {
 
     pub fn build(self) -> Dataset {
         let mut d = self.data.unwrap_or_else(|| Dataset::new(Platform::Instagram));
-        let fresh = self.archived.into_iter().filter(|(_, files)| !files.iter().any(|f| self.post_media.contains(f)));
-        d.posts.extend(fresh.map(|(at, _)| (at, 0)));
+        for (at, files) in self.archived {
+            if files.iter().any(|f| self.post_media.contains(file_name(f))) {
+                continue;
+            }
+            d.posts.push((at, 0));
+            d.pictures.push(Picture { at, path: files.into_iter().next().unwrap_or_default(), story: false });
+        }
         // The owner is in every conversation; with a single chat, guess nothing.
         let everywhere = self.seen_in.iter().max_by_key(|(_, n)| **n).filter(|(_, n)| **n > 1).map(|(p, _)| p.clone());
         let me = if self.seen_in.contains_key(&self.display) { self.display } else { everywhere.unwrap_or_default() };
@@ -347,5 +363,7 @@ mod tests {
         }
         let d = l.finish().remove(0);
         assert_eq!((d.posts.len(), d.stories.len(), d.followers.len()), (2, 1, 1));
+        let paths: Vec<_> = d.pictures.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(paths, ["media/posts/1.jpg", "s", "media/archived_posts/2.jpg"]);
     }
 }

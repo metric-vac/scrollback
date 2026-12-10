@@ -31,6 +31,7 @@ pub fn local(unix: i64) -> Option<NaiveDateTime> {
     DateTime::from_timestamp(unix, 0)?.naive_utc().checked_add_signed(Duration::minutes(off as i64))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn now() -> i64 {
     macroquad::miniquad::date::now() as i64
 }

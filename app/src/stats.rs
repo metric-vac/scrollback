@@ -1,6 +1,6 @@
 //! Turns a [`Dataset`] into the numbers the slides show.
 
-use crate::data::{Dataset, Extra, Platform, View};
+use crate::data::{Dataset, Extra, Picture, Platform, View};
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -38,6 +38,61 @@ impl Period {
             Period::AllTime => "All time".into(),
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum MomentKind {
+    /// A post or story. `Moment::what` is its path in the export.
+    Picture,
+    Like,
+    Message,
+    Video,
+    Search,
+}
+
+/// One dated thing on the page of firsts.
+pub struct Moment {
+    pub title: String,
+    pub at: NaiveDateTime,
+    pub what: String,
+    pub kind: MomentKind,
+}
+
+/// The earliest of each kind of thing in `period`, and the latest story.
+fn firsts(d: &Dataset, period: Period) -> Vec<Moment> {
+    let first = |thing: &str| match period {
+        Period::Year(y) => format!("First {thing} of {y}"),
+        Period::AllTime => format!("Your first {thing}"),
+    };
+    let mut out: Vec<Moment> = vec![];
+    let mut add = |title: String, kind, found: Option<(NaiveDateTime, String)>| {
+        if let Some((at, what)) = found && (kind == MomentKind::Picture || !what.is_empty()) {
+            out.push(Moment { title, at, what, kind });
+        }
+    };
+    let text = |v: &[(NaiveDateTime, String)]| v.iter().find(|x| period.has(&x.0)).map(|x| (x.0, printable(&x.1)));
+    match d.platform {
+        Platform::Instagram => {
+            let shown = |story| d.pictures.iter().filter(move |p| p.story == story && period.has(&p.at)).map(|p| (p.at, p.path.clone()));
+            add(first("story"), MomentKind::Picture, shown(true).next());
+            add(first("post"), MomentKind::Picture, shown(false).next());
+            add(first("like"), MomentKind::Like, text(&d.likes));
+            let sent = d.chats.iter().flat_map(|c| c.messages.iter().filter(|m| m.1 && period.has(&m.0)).map(|m| (m.0, &c.with)));
+            add(first("message"), MomentKind::Message, sent.min().map(|(at, with)| (at, printable(with))));
+            let last = match period {
+                Period::Year(y) => format!("Latest story of {y}"),
+                Period::AllTime => "Your latest story".into(),
+            };
+            add(last, MomentKind::Picture, shown(true).skip(1).last());
+        }
+        Platform::YouTube => {
+            let video = d.views.iter().find(|v| period.has(&v.at)).map(|v| (v.at, printable(&v.title)));
+            add(first("video"), MomentKind::Video, video);
+            add(first("search"), MomentKind::Search, text(&d.searches));
+        }
+        Platform::TikTok => {}
+    }
+    out
 }
 
 /// The viewer's standout habit.
@@ -111,6 +166,9 @@ pub struct Stats {
     pub post_likes: u64,
     pub followers: usize,
     pub following: usize,
+    /// The viewer's own posts and stories, oldest first.
+    pub pictures: Vec<Picture>,
+    pub firsts: Vec<Moment>,
     /// Totals by [`Extra`].
     pub extras: [u64; Extra::COUNT],
     pub kind: Kind,
@@ -229,6 +287,8 @@ impl Stats {
             post_likes: posts.iter().map(|p| p.1).sum(),
             followers: count(&d.followers),
             following: count(&d.following),
+            pictures: d.pictures.iter().filter(|p| period.has(&p.at) && !p.path.is_empty()).cloned().collect(),
+            firsts: firsts(d, period),
             extras,
             kind: Kind::Regular,
         };
@@ -244,6 +304,11 @@ impl Stats {
     }
     pub fn peak_hour(&self) -> usize {
         argmax(&self.hours)
+    }
+    /// Up to `n` pictures spread evenly over the period.
+    pub fn some_pictures(&self, n: usize) -> impl Iterator<Item = &str> {
+        let n = n.min(self.pictures.len());
+        (0..n).map(move |i| self.pictures[i * self.pictures.len() / n].path.as_str())
     }
     pub fn extra(&self, e: Extra) -> u64 {
         self.extras[e as usize]

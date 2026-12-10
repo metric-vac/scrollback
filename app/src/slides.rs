@@ -4,12 +4,18 @@
 use crate::gfx::{Align::*, Face::*, *};
 use crate::data::{Extra, Platform};
 use crate::gfx::{BLACK, RED, WHITE};
-use crate::stats::{Kind, Period, Stats};
-use chrono::{Datelike, NaiveDate};
+use crate::stats::{Kind, Moment, MomentKind, Period, Stats};
+use chrono::{Datelike, NaiveDate, Timelike};
 use macroquad::prelude::*;
 use std::f32::consts::{PI, TAU};
 
 const L: f32 = 24.0;
+/// How many of the viewer's pictures the moving grid draws from.
+pub const GRID_PICTURES: usize = 36;
+/// The card on the page of firsts.
+const CARD: Rect = Rect::new(82.0, 124.0, 226.0, 336.0);
+/// Seconds each card stays up by itself.
+const CARD_TIME: f32 = 2.6;
 const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const MONTHS: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
@@ -20,6 +26,7 @@ const MONTHS: [&str; 12] = [
 pub enum Slide {
     Intro,
     Total,
+    Firsts,
     Time,
     Clock,
     Weekday,
@@ -88,6 +95,7 @@ pub fn build(s: &Stats) -> Vec<Page> {
     let show = [
         (Intro, true),
         (Total, s.total > 0),
+        (Firsts, s.firsts.len() >= 2),
         (Creators, s.top_creators.len() >= 3),
         (Time, s.seconds > 3600),
         (Clock, s.total > 0),
@@ -155,6 +163,10 @@ fn extras(s: &Stats) -> Vec<(u64, &'static str)> {
     rows
 }
 
+fn date(d: NaiveDate) -> String {
+    format!("{} {} {}", d.day(), MONTHS[d.month0() as usize], d.year())
+}
+
 fn human(secs: i64) -> String {
     match (secs / 3600, secs % 3600 / 60) {
         (0, m) => format!("{m} min"),
@@ -216,7 +228,7 @@ impl Page {
                 let logo = Theme { tuck: vec2(34.0, 44.0), ..t(BLACK, CYAN, RED, WHITE, WHITE, [CYAN, RED]) };
                 match self.slide {
                     Intro | Summary => logo,
-                    Total | Binge | Chats | Rewatch => red,
+                    Total | Binge | Chats | Rewatch | Firsts => red,
                     Time | Searches | Type | Creators => cyan,
                     Weekday | Likes | Posts | Songs | Extras => white,
                     Clock | Comments => dark,
@@ -237,7 +249,7 @@ impl Page {
                     Creators | Calendar | Songs => night,
                     Weekday | Comments | Time | Extras => paper,
                     Clock | Chats | Binge => sunset,
-                    Likes | Type | Rewatch => rose,
+                    Likes | Type | Rewatch | Firsts => rose,
                 }
             }
             Platform::YouTube => {
@@ -265,6 +277,7 @@ impl Page {
                 "Estimated from the gaps between videos. The water line is your share of waking hours: {:.0}%.",
                 (waking_share(s) * 100.0).max(1.0)
             ),
+            Firsts => "The earliest in your export. Tap the card for the next one.".into(),
             Clock => "Drag around the dial to check any hour.".into(),
             Weekday if self.pick.is_none() => "Tap your guess.".into(),
             Weekday => "Totals for each day of the week.".into(),
@@ -297,6 +310,7 @@ impl Page {
             Total if s.platform == Platform::Instagram => format!("You tapped, typed or posted {} times.", n(s.total)),
             Total => format!("You watched {}, about {} a day.", plural(s.total, "video"), n(s.per_day())),
             Time => format!("That took about {} hours.", hours_text(s.est_hours())),
+            Firsts => s.firsts.iter().map(|m| format!("{}: {}.", m.title, date(m.at.date()))).collect::<Vec<_>>().join(" "),
             Clock => format!("Your busiest hour is {}.", hour_name(s.peak_hour())),
             Weekday => format!("Your busiest day is {}.", DAYS[s.peak_weekday()]),
             Calendar => "A calendar of your year, day by day.".into(),
@@ -336,6 +350,7 @@ impl Page {
             Slide::Calendar => self.claims_across(p) && stage,
             Slide::Type => self.pick.is_none() && stage && (110.0..540.0).contains(&p.y),
             Slide::Creators => self.creator_at(p, s).is_some(),
+            Slide::Firsts => CARD.contains(p),
             Slide::Summary => stage && (580.0..642.0).contains(&p.y),
             _ => self.claims(p),
         }
@@ -376,6 +391,7 @@ impl Page {
         match self.slide {
             Slide::Intro => self.intro(c, s, ptr, years, clean),
             Slide::Total => self.total(c, s, ptr, &t),
+            Slide::Firsts => self.firsts(c, s, ptr, &t),
             Slide::Creators => self.creators(c, s, ptr, &t),
             Slide::Rewatch => self.rewatch(c, s, &t),
             Slide::Songs => self.songs(c, s, &t),
@@ -388,7 +404,10 @@ impl Page {
             Slide::Searches => self.searches(c, s, ptr, &t),
             Slide::Comments => self.comments(c, s, &t),
             Slide::Chats => self.chats(c, s, &t),
-            Slide::Posts => self.rows(c, ["What you put", "back in"], &put_in(s), &t),
+            Slide::Posts => {
+                self.prints(c, s);
+                self.rows(c, ["What you put", "back in"], &put_in(s), &t)
+            }
             Slide::Extras => self.rows(c, ["And the", "little things"], &extras(s), &t),
             Slide::Type => self.kind(c, s, ptr, &t),
             Slide::Summary => self.summary(c, s, ptr, clean),
@@ -515,6 +534,7 @@ impl Page {
             Platform::YouTube => (186.0, 105.0, 12.0),
         };
         let pitch = ch + gap;
+        let pictures: Vec<&str> = s.some_pictures(GRID_PICTURES).collect();
         let stretch = (self.a / 3200.0).min(1.0);
         for col in -3i32..6 {
             let run = self.b * (0.8 + 0.17 * (col.rem_euclid(3)) as f32) + col as f32 * 83.0;
@@ -526,7 +546,17 @@ impl Page {
                 let (y, h) = (y - stretch * 30.0, ch + stretch * 60.0);
                 match c.platform {
                     Platform::TikTok => c.rrect(x, y, cw, h, 12.0, hex([0xE6143F, 0xEE1D48, 0xDC0F38][id])),
-                    Platform::Instagram => c.rrect(x, y, cw, h, 0.0, fade(BLACK, [0.07, 0.13, 0.19][id])),
+                    Platform::Instagram => {
+                        c.rrect(x, y, cw, h, 0.0, fade(BLACK, [0.07, 0.13, 0.19][id]));
+                        // With only a few, leave gaps rather than repeat them side by side.
+                        let cell = (first + row) * 7 + col * 3;
+                        let every = if pictures.len() < 12 { 2 } else { 1 };
+                        if !pictures.is_empty() && (first + row + col).rem_euclid(every) == 0 {
+                            let path = pictures[cell.rem_euclid(pictures.len() as i32) as usize];
+                            // Dimmed and tinted, so the type on top stays readable.
+                            c.photo(path, vec2(x + cw / 2.0, y + h / 2.0), cw, h, 0.0, 0.0, hex(0x6A5C9C));
+                        }
+                    }
                     Platform::YouTube => {
                         c.rrect(x, y, cw, h, 10.0, hex([0xD6002B, 0xE0002D, 0xCB0029][id]));
                         let seen = 0.25 + 0.7 * ((first + row) as f32 * 0.37 + col as f32 * 0.61).rem_euclid(1.0);
@@ -963,6 +993,114 @@ impl Page {
         let line = format!("You sent {} and got {} back.", plural(s.sent, "message"), commas(s.received as u64));
         c.para(&line, L, y, 20.0, Bold, Left, 300.0, WHITE, age - 1.2);
         None
+    }
+
+    /// A few of the viewer's own pictures, scattered beside the numbers.
+    fn prints(&self, c: &Canvas, s: &Stats) {
+        for (i, path) in s.some_pictures(3).enumerate() {
+            let k = pop(prog(self.age, 0.5 + i as f32 * 0.16, 0.8));
+            let (x, y, tilt) = [(312.0, 232.0, 0.09), (286.0, 370.0, -0.08), (316.0, 508.0, 0.06)][i];
+            let at = vec2(x + (1.0 - k) * 160.0, y) + c.lean * (3.0 + i as f32);
+            c.photo(path, at, 108.0, 138.0, 8.0, tilt, WHITE);
+        }
+    }
+
+    /// Cards to flip through: the first of everything, then the latest story.
+    fn firsts(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, t: &Theme) -> Option<Act> {
+        let n = s.firsts.len();
+        let lead = self.age - 0.2;
+        let auto = if c.time > 0.0 { ((lead / CARD_TIME).max(0.0) as usize).min(n - 1) } else { 0 };
+        if ptr.tap && CARD.contains(ptr.p) {
+            self.choose((self.pick.unwrap_or(auto) + 1) % n);
+        }
+        let cur = self.pick.unwrap_or(auto);
+        let age = if self.pick.is_some() { self.pick_age } else { lead - auto as f32 * CARD_TIME };
+        // Warming has to see every card's type, not only the one on top.
+        let shown = if c.warm { 0..n } else { cur..cur + 1 };
+        let mid = CARD.center();
+        for i in shown {
+            let m = &s.firsts[i];
+            c.reveal(&m.title, L, 92.0, c.fit(&m.title, Big, W - 2.0 * L, 34.0), Big, Left, t, age);
+            // The next card waits underneath and straightens up when it's its turn.
+            let next = &s.firsts[(i + 1) % n];
+            let k = pop(prog(age, 0.0, 0.7));
+            let deal = prog(self.age, 0.1, 0.4);
+            self.moment(c, next, mid + vec2(14.0, 8.0), 0.10, 0.94, 0.55 * deal, false);
+            let sway = 0.012 * (c.time * 0.9).sin();
+            self.moment(c, m, mid + vec2(14.0, 8.0) * (1.0 - k) + c.lean * 4.0, 0.10 - 0.13 * k + sway, 0.94 + 0.06 * k, deal, true);
+            let day = date(m.at.date());
+            c.reveal(&day, L, 514.0, c.fit(&day, Big, W - 2.0 * L, 32.0), Big, Left, t, age - 0.25);
+            let when = format!("A {} at {}.", DAYS[m.at.weekday().num_days_from_monday() as usize], hour_name(m.at.hour() as usize));
+            c.para(&when, L, 542.0, 18.0, Bold, Left, 300.0, t.ink, age - 0.4);
+        }
+        None
+    }
+
+    /// One card: a picture in a white frame, or a name with a symbol.
+    #[allow(clippy::too_many_arguments)]
+    fn moment(&self, c: &Canvas, m: &Moment, at: Vec2, tilt: f32, scale: f32, alpha: f32, top: bool) {
+        let (w, h) = (CARD.w * scale, CARD.h * scale);
+        c.card(at + vec2(4.0, 7.0), w, h, 16.0, tilt, fade(BLACK, 0.22 * alpha));
+        c.card(at, w, h, 16.0, tilt, fade(WHITE, alpha));
+        let fill = match m.kind {
+            MomentKind::Picture => hex(0x2A1B45),
+            MomentKind::Like => hex(0xD62976),
+            MomentKind::Message => hex(0x3F3BC4),
+            MomentKind::Video => YT_RED,
+            MomentKind::Search => YT_INK,
+        };
+        let (iw, ih) = (w - 18.0, h - 18.0);
+        c.card(at, iw, ih, 9.0, tilt, fade(fill, alpha));
+        if m.kind == MomentKind::Picture {
+            // Shows until the picture loads, or for good if there isn't one.
+            let r = 46.0 * scale;
+            c.ring(at.x, at.y, r, 6.0, &GRAM.map(|g| fade(g, alpha)), c.time * 0.5);
+            c.rrect(at.x - 14.0, at.y - 2.5, 28.0, 5.0, 2.5, fade(WHITE, alpha));
+            c.rrect(at.x - 2.5, at.y - 14.0, 5.0, 28.0, 2.5, fade(WHITE, alpha));
+            c.photo(&m.what, at, iw, ih, 9.0, tilt, fade(WHITE, alpha));
+            return;
+        }
+        // Type can't be tilted, so it only goes on the card that lies nearly flat.
+        if !top {
+            return;
+        }
+        let o = at - vec2(0.0, 58.0);
+        match m.kind {
+            MomentKind::Like => c.heart(o.x, o.y, 46.0 + 2.0 * (c.time * 3.0).sin(), 0.0, fade(WHITE, alpha)),
+            MomentKind::Message => {
+                c.rrect(o.x - 52.0, o.y - 34.0, 104.0, 66.0, 28.0, fade(WHITE, alpha));
+                c.rrect(o.x - 52.0, o.y, 32.0, 32.0, 6.0, fade(WHITE, alpha));
+                for i in 0..3 {
+                    let hop = (c.time * 4.0 - i as f32 * 0.7).sin().max(0.0) * 5.0;
+                    c.circle(o.x - 22.0 + i as f32 * 22.0, o.y - 1.0 - hop, 6.0, fade(fill, alpha));
+                }
+            }
+            MomentKind::Video => c.play(o.x, o.y, 44.0, fade(WHITE, alpha)),
+            _ => {
+                c.circle(o.x - 6.0, o.y - 6.0, 34.0, fade(WHITE, alpha));
+                c.circle(o.x - 6.0, o.y - 6.0, 24.0, fade(fill, alpha));
+                c.stroke(o + vec2(18.0, 18.0), o + vec2(38.0, 38.0), 11.0, fade(WHITE, alpha));
+            }
+        }
+        let name = match m.kind {
+            MomentKind::Like => format!("@{}", m.what),
+            MomentKind::Message => format!("to {}", m.what),
+            _ => m.what.clone(),
+        };
+        let room = iw - 28.0;
+        let mut size = 32.0;
+        let fits = |size: f32| {
+            let lines = c.wrap(&name, size, Slim, room);
+            lines.len() <= 4 && lines.iter().all(|l| c.width(l, size, Slim) <= room)
+        };
+        while size > 14.0 && !fits(size) {
+            size -= 2.0;
+        }
+        let mut lines = c.wrap(&name, size, Slim, room);
+        lines.truncate(5);
+        for (i, l) in lines.iter().enumerate() {
+            c.text(l, at.x, at.y + 40.0 + i as f32 * size * 1.08, size, Slim, Center, fade(WHITE, alpha));
+        }
     }
 
     /// Up to four big numbers, counting up.

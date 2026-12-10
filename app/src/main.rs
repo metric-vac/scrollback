@@ -3,6 +3,7 @@
 
 mod clock;
 mod data;
+#[cfg(not(target_arch = "wasm32"))]
 mod demo;
 mod feed;
 mod gfx;

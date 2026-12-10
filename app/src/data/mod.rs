@@ -56,6 +56,15 @@ pub struct View {
     pub by: String,
 }
 
+/// A photo or video the account owner posted.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Picture {
+    pub at: NaiveDateTime,
+    /// Where it sits in the export, or empty if the export doesn't say.
+    pub path: String,
+    pub story: bool,
+}
+
 /// Everything the slides need. Fields a platform doesn't export stay empty.
 pub struct Dataset {
     pub platform: Platform,
@@ -78,6 +87,8 @@ pub struct Dataset {
     pub posts: Vec<(NaiveDateTime, u64)>,
     pub stories: Vec<NaiveDateTime>,
     pub chats: Vec<Chat>,
+    /// Posts and stories, oldest first.
+    pub pictures: Vec<Picture>,
     /// With how many, or how long.
     pub extras: Vec<(NaiveDateTime, Extra, u32)>,
 }
@@ -100,6 +111,7 @@ impl Dataset {
             posts: vec![],
             stories: vec![],
             chats: vec![],
+            pictures: vec![],
             extras: vec![],
         }
     }
@@ -113,6 +125,7 @@ impl Dataset {
         self.searches.sort();
         self.comments.sort();
         self.posts.sort();
+        self.pictures.sort_by_key(|p| p.at);
         self.activity = if self.platform == Platform::Instagram {
             let sent = self.chats.iter().flat_map(|c| c.messages.iter().filter(|m| m.1).map(|m| m.0));
             let mut all: Vec<_> = (self.activity.iter().copied())

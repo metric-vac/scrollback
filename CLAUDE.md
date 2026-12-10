@@ -44,7 +44,7 @@ Needs `rustup target add wasm32-unknown-unknown` once per machine; already done 
 - `app/src/data/`: one parser per platform, all producing a `Dataset`. `stats.rs` turns that into numbers.
 - `app/src/slides.rs` draws pages, `feed.rs` handles navigation and controls, `gfx.rs` has fonts, shapes and shaders.
 - `app/src/web.rs` and `web/site.js` are the two ends of the browser bridge. Unzipping happens in `site.js`.
-- `app/src/demo.rs` writes sample exports in each platform's real format, so samples go through the same parsers.
+- `app/src/demo.rs` writes sample exports in each platform's real format for the native `--demo` command. The website has no samples: the user had those buttons removed.
 
 ## Things worth knowing
 
@@ -52,6 +52,8 @@ Needs `rustup target add wasm32-unknown-unknown` once per machine; already done 
 - Pages only claim what the data supports: "kept saying" and "kept coming back to" need something that happened more than once, otherwise the page is left out.
 - `Extra` in `data/mod.rs` holds small habits (posts sent, calls, saves, polls, voice notes, live chats). Instagram shows them on their own page, YouTube on "What you put back in".
 - `data/takeout_csv.rs` recognises YouTube's CSVs by their English column names. Subscriptions are skipped because they have no dates.
+- The viewer's own posts and stories appear on the total, firsts and posts pages. Rust sends a `pictures` event with the paths it wants for that period; `site.js` decodes and shrinks them (a still for videos) and returns pixels through `sb_photo`. Never include pictures from messages. Native `--export` has no pictures, so check those pages in a browser.
+- Neither export has profile pictures, and fetching them would break the promise that the site contacts nobody, so channels and accounts are letters on purpose.
 - Instagram repeats itself: `archived_posts.json` can list the same posts as `posts.json` (matched by media file name), and `past_instagram_insights/stories.json` lists every story again. Threads files and ad feedback are skipped on purpose.
 - TikTok is the least certain parser now. Its older layout was confirmed from published code; the newer one was not. YouTube's field names match Google's schema reference.
 - YouTube HTML dates are already in the account's time zone and are used as printed. Only English month names are understood.

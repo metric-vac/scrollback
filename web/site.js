@@ -36,6 +36,7 @@ function onEvent(e) {
   if (e.type === "ready") ready(wasm_exports);
   if (e.type === "loaded") reply = e.found;
   if (e.type === "started") started?.();
+  if (e.type === "pictures") sendPictures(e.want);
   if (e.type === "image") imageName = e.name;
   if (e.type === "slide") {
     $("#live").textContent = e.text;
@@ -62,6 +63,67 @@ async function saveImage(pixels, w, h) {
   const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: imageName });
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
+/* ---- your own pictures --------------------------------------------------- */
+
+// Posts and stories only. Photos from messages are never opened.
+const PICTURE = /(^|\/)media\/(posts|stories|archived_posts|reels|igtv)\/.*\.(jpe?g|png|webp|heic|avif|gif|mp4|mov|webm)$/i;
+const pictureKey = (path) => path.slice(path.lastIndexOf("media/"));
+let pictures = new Map();
+let pictureRun = 0;
+
+/** A still from just inside a video. */
+async function still(blob) {
+  const video = Object.assign(document.createElement("video"), { muted: true, playsInline: true, preload: "auto" });
+  const url = URL.createObjectURL(blob);
+  const on = (name) => new Promise((ok, no) => {
+    video.addEventListener(name, ok, { once: true });
+    video.addEventListener("error", () => no(new Error("can't play it")), { once: true });
+    setTimeout(() => no(new Error("took too long")), 6000);
+  });
+  try {
+    const loaded = on("loadeddata");
+    video.src = url;
+    await loaded;
+    const seeked = on("seeked");
+    video.currentTime = Math.min(0.5, (video.duration || 0) / 3);
+    await seeked;
+    return await createImageBitmap(video);
+  } finally {
+    video.removeAttribute("src");
+    video.load();
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** Shrinks each wanted picture and hands its pixels to Rust, a few at a time. */
+async function sendPictures(want) {
+  const run = ++pictureRun;
+  const rust = await app;
+  const queue = want.filter(([path]) => pictures.has(pictureKey(path)));
+  const worker = async () => {
+    while (queue.length && run === pictureRun) {
+      const [path, longest] = queue.shift();
+      try {
+        const bytes = await pictures.get(pictureKey(path)).bytes();
+        const video = /\.(mp4|mov|webm)$/i.test(path);
+        const blob = new Blob([bytes], { type: video ? "video/mp4" : "" });
+        const image = await (video ? still(blob) : createImageBitmap(blob));
+        const k = Math.min(1, longest / Math.max(image.width, image.height));
+        const [w, h] = [Math.max(1, Math.round(image.width * k)), Math.max(1, Math.round(image.height * k))];
+        const canvas = Object.assign(document.createElement("canvas"), { width: w, height: h });
+        const pen = canvas.getContext("2d", { willReadFrequently: true });
+        pen.imageSmoothingQuality = "high";
+        pen.drawImage(image, 0, 0, w, h);
+        image.close();
+        const { data } = pen.getImageData(0, 0, w, h);
+        if (run !== pictureRun) return;
+        rust.sb_photo(...give(rust, new TextEncoder().encode(path)), ...give(rust, data), w, h);
+      } catch { /* A format this browser can't open. The slide has a plain card instead. */ }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
 }
 
 /* ---- finding the data ---------------------------------------------------- */
@@ -167,13 +229,17 @@ async function readAll(items) {
     const rust = await app;
     const jobs = [];
     let hint = null;
+    const found = new Map();
     for (const { path, file } of items) {
       if (/\.zip$/i.test(path)) {
         const entries = await zipEntries(file).catch(() => { hint ??= `${path} isn't a complete zip. Try downloading it again.`; return []; });
         for (const e of entries) {
           hint ??= complaint(e.path);
           if (relevant(e.path)) jobs.push(e);
+          if (PICTURE.test(e.path)) found.set(pictureKey(e.path), e);
         }
+      } else if (PICTURE.test(path)) {
+        found.set(pictureKey(path), { bytes: async () => new Uint8Array(await file.arrayBuffer()) });
       } else if (relevant(path)) {
         jobs.push({ path, size: file.size, bytes: async () => new Uint8Array(await file.arrayBuffer()) });
       } else {
@@ -199,6 +265,7 @@ async function readAll(items) {
     }
     bar.firstElementChild.style.transform = "scaleX(1)";
     rust.sb_finish();
+    if (reply.some((f) => f.platform === "instagram")) pictures = found;
     finished(reply, hint);
   } catch (e) {
     console.error(e);
@@ -218,6 +285,7 @@ function finished(found, hint) {
   for (const f of found) {
     const b = band(f.platform);
     b.dataset.loaded = "yes";
+    b.querySelector(".play").hidden = false;
     b.querySelector(".play").textContent = f.label === "All time" ? "Play your history" : `Play your ${f.label}`;
   }
   const names = found.map((f) => NAMES[f.platform]);
@@ -254,7 +322,6 @@ async function play(platform) {
     duration: calm.matches ? 1 : 620, easing: "cubic-bezier(.7, 0, .2, 1)", fill: "forwards",
   });
   await grow.finished;
-  if (!band(platform).dataset.loaded) rust.sb_demo(index);
   // The first draw of every page happens behind the wash.
   const drawn = new Promise((done) => { started = done; });
   rust.sb_play(index, calm.matches);

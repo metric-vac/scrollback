@@ -7,11 +7,13 @@
 use crate::data::{Dataset, Loader, Platform, Reject};
 use crate::feed::{Feed, Out};
 use crate::gfx::{Assets, Targets};
-use crate::stats::{self, Period, Stats};
-use crate::{demo, file_name, read_input, snapshot};
+use crate::stats::{self, MomentKind, Period, Stats};
+use crate::slides::GRID_PICTURES;
+use crate::{file_name, read_input, snapshot};
 use macroquad::prelude::*;
 use serde_json::json;
 use std::cell::RefCell;
+use std::collections::VecDeque;
 
 unsafe extern "C" {
     fn sb_event(ptr: *const u8, len: usize);
@@ -35,6 +37,8 @@ struct State {
     sets: [Option<Dataset>; 3],
     command: Option<Command>,
     calm: bool,
+    /// Decoded pictures waiting to become textures: path, width, height, pixels.
+    photos: VecDeque<(String, u16, u16, Box<[u8]>)>,
 }
 
 thread_local!(static STATE: RefCell<State> = RefCell::default());
@@ -87,16 +91,6 @@ extern "C" fn sb_finish() {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn sb_demo(platform: usize) {
-    let Some(p) = Platform::ALL.get(platform) else { return };
-    let mut loader = Loader::default();
-    for (path, v) in demo::files(*p) {
-        let _ = loader.add_value(path, &v);
-    }
-    STATE.with_borrow_mut(|s| s.sets[platform] = loader.finish().pop());
-}
-
-#[unsafe(no_mangle)]
 extern "C" fn sb_play(platform: usize, calm: bool) {
     STATE.with_borrow_mut(|s| {
         s.calm = calm;
@@ -107,6 +101,34 @@ extern "C" fn sb_play(platform: usize, calm: bool) {
 #[unsafe(no_mangle)]
 extern "C" fn sb_stop() {
     STATE.with_borrow_mut(|s| s.command = Some(Command::Stop));
+}
+
+/// A picture the page was asked for, as RGBA pixels.
+///
+/// # Safety
+/// Both buffers must come from `sb_alloc`; they're freed here.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sb_photo(path: *mut u8, path_len: usize, data: *mut u8, len: usize, w: u32, h: u32) {
+    let (path, data) = unsafe { (take(path, path_len), take(data, len)) };
+    if w == 0 || h == 0 || len != w as usize * h as usize * 4 {
+        return;
+    }
+    let path = String::from_utf8_lossy(&path).into_owned();
+    STATE.with_borrow_mut(|s| s.photos.push_back((path, w as u16, h as u16, data)));
+}
+
+/// Asks the page for the pictures this show uses, each with its longest side.
+fn ask(f: &Feed, assets: &Assets) {
+    assets.clear_photos();
+    STATE.with_borrow_mut(|s| s.photos.clear());
+    let big = f.stats.firsts.iter().filter(|m| m.kind == MomentKind::Picture).map(|m| (m.what.as_str(), 1080));
+    let mut want: Vec<(&str, u32)> = vec![];
+    for (path, size) in big.chain(f.stats.some_pictures(GRID_PICTURES).map(|p| (p, 480))).chain(f.stats.some_pictures(3).map(|p| (p, 480))) {
+        if !path.is_empty() && !want.iter().any(|w| w.0 == path) {
+            want.push((path, size));
+        }
+    }
+    event(json!({"type": "pictures", "want": want}));
 }
 
 fn css(c: Color) -> String {
@@ -138,11 +160,16 @@ pub async fn run() {
                 feed = open(p, None);
                 announced = None;
                 if let Some(f) = &mut feed {
+                    ask(f, &assets);
                     f.warm(&assets, &mut targets);
                 }
                 event(json!({"type": "started"}));
             }
-            Some(Command::Stop) => feed = None,
+            Some(Command::Stop) => {
+                feed = None;
+                assets.clear_photos();
+                event(json!({"type": "pictures", "want": []}));
+            }
             None => {}
         }
         let Some(f) = &mut feed else {
@@ -150,6 +177,10 @@ pub async fn run() {
             next_frame().await;
             continue;
         };
+        // One upload a frame keeps the motion smooth.
+        if let Some((path, w, h, rgba)) = STATE.with_borrow_mut(|s| s.photos.pop_front()) {
+            assets.add_photo(path, w, h, &rgba);
+        }
         let out = f.frame(&assets, &mut targets, read_input(), get_frame_time().min(0.05), false);
         set_default_camera();
         assets.present(targets.main().unwrap(), f.split());
@@ -169,6 +200,7 @@ pub async fn run() {
             Some(Out::Period(p)) => {
                 feed = open(f.stats.platform, Some(p));
                 if let Some(f) = &mut feed {
+                    ask(f, &assets);
                     f.warm(&assets, &mut targets);
                 }
             }

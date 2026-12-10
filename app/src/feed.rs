@@ -128,6 +128,7 @@ impl Feed {
         match self.pages[i].slide {
             Slide::Time | Slide::Binge => 13.0,
             Slide::Intro => 7.0,
+            Slide::Firsts => 14.0,
             _ => 10.0,
         }
     }
