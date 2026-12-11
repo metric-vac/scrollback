@@ -7,8 +7,8 @@ A website that plays a TikTok, Instagram or YouTube data export back as an inter
 ## Where things stand (11 December 2026)
 
 - The site works and the user loves it.
-- Everything is committed on `master`, local only. There is no remote. The user says when to commit.
-- **Don't upload anything to GitHub yet.** The user said so explicitly. They wanted to try real Instagram data first, then decide. That now works, so it's worth asking.
+- Everything is committed on `master`. The user says when to commit.
+- The user chose to publish it as a **public** GitHub repo, `metric-vac/scrollback`, with the site on GitHub Pages, built by `.github/workflows/pages.yml` on each push to `master`. Commits use the GitHub noreply email, set in this repo's git config; the history was rewritten to use it. Ask before each push.
 - Their real YouTube export is in `youtube/` (6.4 GB of zips, git-ignored, mostly their own uploaded videos). It loads and plays. Its history came as HTML, so the YouTube parser now reads that as well as JSON.
 - Their real Instagram export is in `Instagram/` (one zip, git-ignored). It loads and plays, its totals matched an independent count, and all 333 of its post and story pictures decode.
 - Added on 11 December 2026: the viewer's own pictures, a page of firsts, "And the little things" (Instagram), and YouTube's comments, live chats, uploads and playlists.
@@ -19,10 +19,7 @@ A website that plays a TikTok, Instagram or YouTube data export back as an inter
 1. Get the user's verdict on the pages Claude hasn't seen with real data: anything with names, titles, searches, words, chats or their pictures. Claude only looked at number pages, and checked the rest with made-up data. "All time" and 2023 are the fullest periods on Instagram; 2026 has few stories and no posts.
 2. When the TikTok export arrives, compare its file and key names with `data/tiktok.rs` first, then count independently and compare, as was done for the other two. Expect surprises: both real exports broke assumptions.
 3. An idea offered but not answered: more designed letter tiles for YouTube channels, or real channel pictures as an off-by-default option that says what it sends.
-4. Then talk about GitHub. Before any push:
-   - Confirm with the user, including public or private.
-   - The commit carries the name and email from their git config, which a public repo would expose. Ask whether they want a different email first.
-   - Check that no export files are tracked. `.gitignore` covers zips, history and `user_data` files, and the `youtube/`, `Instagram/` and `TikTok/` folders, but **not** an export unzipped anywhere else.
+4. Before every push, check that no export files are tracked. `.gitignore` covers zips, history and `user_data` files, and the `youtube/`, `Instagram/` and `TikTok/` folders, but **not** an export unzipped anywhere else.
 
 ## Run and check
 
@@ -63,6 +60,7 @@ Needs `rustup target add wasm32-unknown-unknown` once per machine; already done 
 - Instagram repeats itself: `archived_posts.json` can list the same posts as `posts.json` (matched by media file name), and `past_instagram_insights/stories.json` lists every story again. Threads files and ad feedback are skipped on purpose.
 - TikTok is the least certain parser now. Its older layout was confirmed from published code; the newer one was not. YouTube's field names match Google's schema reference.
 - YouTube HTML dates are already in the account's time zone and are used as printed. Only English month names are understood.
+- GitHub Pages can't send headers, so `web/index.html` repeats the server's CSP as a `<meta>` tag (without `frame-ancestors`). Change both together.
 - `site.js` is a plain script: a top-level `const` named like a browser global (`history`, `open`) hides it.
 - Each new drop replaces that platform's earlier data, so several zips from one export must be selected together.
 - macroquad is pinned because `web/gl.js` must match its miniquad version. That file also has one local edit, a 2x cap on pixel density.

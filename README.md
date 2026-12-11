@@ -42,7 +42,7 @@ Files are read in the visitor's browser. The server has no route that accepts da
 
 ## Put it online
 
-`target/release/scrollback --public --port 80` serves it from any machine; `$PORT` works too. For a static host, `scrollback --dist DIR` writes plain files instead, but then set the headers from `server/src/main.rs` on the host yourself, or the browser won't enforce the privacy rule above. Use HTTPS in public.
+`target/release/scrollback --public --port 80` serves it from any machine; `$PORT` works too. For a static host, `scrollback --dist DIR` writes plain files instead. `index.html` carries the same content security policy as a `<meta>` tag, so the browser still enforces the privacy rule above; only `frame-ancestors`, which a tag can't set, is lost. `.github/workflows/pages.yml` does this on every push to `master` and publishes the result on GitHub Pages. Use HTTPS in public.
 
 ## Code
 
