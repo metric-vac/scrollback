@@ -82,10 +82,12 @@ fn youtube() -> Vec<(&'static str, Value)> {
     ];
     let terms = ["how to fix a dripping tap", "bread scoring patterns", "chess endgames", "iceland in april", "lofi", "scooter carburetor"];
     let (mut watch, mut search) = (vec![], vec![]);
-    let (_, mut day, end) = span();
+    // Last year too, more lightly, for the year-on-year page.
+    let (year, start, end) = span();
+    let mut day = start.with_year(year - 1).unwrap();
     while day <= end {
         let weekend = day.weekday().num_days_from_monday() >= 5;
-        if r.f() > 0.1 {
+        if r.f() > if day.year() < year { 0.35 } else { 0.1 } {
             for _ in 0..1 + r.n(if weekend { 4 } else { 2 }) {
                 let mut t = day.and_hms_opt(EVENING[r.n(15)], r.n(60) as u32, r.n(60) as u32).unwrap();
                 for _ in 0..1 + r.n(6) {

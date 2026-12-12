@@ -27,6 +27,7 @@ pub enum Slide {
     Intro,
     Total,
     Firsts,
+    Guess,
     Time,
     Instead,
     Clock,
@@ -48,6 +49,7 @@ pub enum Slide {
     Words,
     Posts,
     Extras,
+    Vs,
     Type,
     Summary,
 }
@@ -105,6 +107,7 @@ pub fn build(s: &Stats) -> Vec<Page> {
         (Intro, true),
         (Total, s.total > 0),
         (Firsts, s.firsts.len() >= 2),
+        (Guess, guess_list(s).is_some_and(|g| !g.0)),
         (Creators, s.top_creators.len() >= 3),
         (Time, s.seconds > 3600),
         (Instead, !ig && plan(s.est_hours(), 0).is_some()),
@@ -120,12 +123,14 @@ pub fn build(s: &Stats) -> Vec<Page> {
         (Likes, s.likes > 0 && !ig),
         (Searches, s.top_searches.len() >= 2 && s.top_searches[0].1 > 1),
         (Comments, s.top_words.len() >= 2),
+        (Guess, guess_list(s).is_some_and(|g| g.0)),
         (Chats, !s.top_chats.is_empty()),
         (Starters, ig && s.starters.len() >= 2),
         (Replies, ig && s.replies.is_some()),
         (Words, ig && book(s.words).is_some()),
         (Posts, !put_in(s).is_empty()),
         (Extras, extras(s).len() >= 2),
+        (Vs, s.vs.is_some()),
         (Type, s.total >= 50),
         (Summary, true),
     ];
@@ -214,6 +219,48 @@ fn without(p: Platform) -> &'static str {
 fn things(p: Platform, n: u64) -> String {
     let one = if p == Platform::Instagram { "like, comment or message" } else { "video" };
     if n == 1 { format!("1 {one}") } else if p == Platform::Instagram { format!("{} likes, comments and messages", commas(n)) } else { format!("{} videos", commas(n)) }
+}
+
+/// What the guessing page asks about: whether it's chats (or else channels),
+/// and the ranked list. Needs a clear winner and three names to tell apart.
+fn guess_list(s: &Stats) -> Option<(bool, &[(String, u32)])> {
+    let (chats, v) = if s.platform == Platform::YouTube { (false, &s.top_creators) } else { (true, &s.top_chats) };
+    let names: std::collections::HashSet<_> = v.iter().take(5).map(|x| &x.0).collect();
+    (v.len() >= 3 && v[0].1 > v[1].1 && names.len() == v.len().min(5)).then_some((chats, &v[..]))
+}
+
+/// Three places in the ranked list to offer, in a shuffled order: the top one
+/// and two others from the top five.
+fn guess_options(n: usize, seed: u64) -> [usize; 3] {
+    let m = n.min(5) as u64 - 1;
+    let a = 1 + (seed % m) as usize;
+    let mut b = 1 + (seed / 7 % (m - 1)) as usize;
+    if b >= a {
+        b += 1;
+    }
+    let mut o = [0, a, b];
+    o.rotate_left((seed / 31 % 3) as usize);
+    o
+}
+
+/// "+40%", "–12%", "×3" or "the same".
+fn change(now: u64, then: u64) -> String {
+    let r = now as f64 / then.max(1) as f64;
+    match r {
+        r if r >= 3.0 => format!("×{:.0}", r),
+        r if (r - 1.0).abs() < 0.01 => "the same".into(),
+        r if r > 1.0 => format!("+{:.0}%", (r - 1.0) * 100.0),
+        r => format!("\u{2013}{:.0}%", (1.0 - r) * 100.0),
+    }
+}
+
+fn vs_line(s: &Stats) -> String {
+    let Some(v) = &s.vs else { return String::new() };
+    match &v.top {
+        Some((what, now, then)) if now == then => format!("{now} was your top {what} both years."),
+        Some((what, now, then)) => format!("Your top {what} went from {then} to {now}."),
+        None => String::new(),
+    }
 }
 
 fn date(d: NaiveDate) -> String {
@@ -435,7 +482,7 @@ impl Page {
 
     pub fn restart(&mut self) {
         // A guess or a flipped card stays as the viewer left it.
-        let keep = matches!(self.slide, Slide::Weekday | Slide::Type) && self.pick.is_some();
+        let keep = matches!(self.slide, Slide::Weekday | Slide::Type | Slide::Guess) && self.pick.is_some();
         let (pick, a) = if keep { (self.pick, self.a) } else { (None, 0.0) };
         *self = Page { liked: self.liked, pick, a, pick_age: 9.0, engaged: keep, seed: self.seed, ..Page::new(self.slide, self.platform) };
     }
@@ -455,8 +502,8 @@ impl Page {
                     Intro | Summary => logo,
                     Total | Binge | Chats | Rewatch | Firsts | Starters | Replies | Words => red,
                     Time | Searches | Type | Creators | BigDay => cyan,
-                    Weekday | Likes | Posts | Songs | Extras | Instead => white,
-                    Clock | Comments | Break | Graveyard => dark,
+                    Weekday | Likes | Posts | Songs | Extras | Instead | Guess => white,
+                    Clock | Comments | Break | Graveyard | Vs => dark,
                     Calendar => black,
                 }
             }
@@ -471,8 +518,8 @@ impl Page {
                 match self.slide {
                     Intro | Summary => sunset,
                     Total | Searches | Posts | Starters => dusk,
-                    Creators | Calendar | Songs | Replies => night,
-                    Weekday | Comments | Time | Extras | Instead | Words | Break | Graveyard => paper,
+                    Creators | Calendar | Songs | Replies | Vs => night,
+                    Weekday | Comments | Time | Extras | Instead | Words | Break | Graveyard | Guess => paper,
                     Clock | Chats | Binge => sunset,
                     Likes | Type | Rewatch | Firsts | BigDay => rose,
                 }
@@ -483,7 +530,7 @@ impl Page {
                 let white = t(WHITE, hex(0xF2F2F2), hex(0xF2F2F2), hex(0xE9E9E9), YT_INK, [BLACK, BLACK]);
                 match self.slide {
                     Total | Binge | Songs | BigDay => red,
-                    Creators | Weekday | Searches | Posts | Likes | Instead | Break => white,
+                    Creators | Weekday | Searches | Posts | Likes | Instead | Break | Guess => white,
                     _ => dark,
                 }
             }
@@ -512,7 +559,13 @@ impl Page {
             Graveyard => "A video counts as watched if you played it after saving it.".into(),
             Firsts => "The earliest in your export. Tap the card for the next one.".into(),
             Clock => "Drag around the dial to check any hour.".into(),
-            Weekday if self.pick.is_none() => "Tap your guess.".into(),
+            Weekday | Guess if self.pick.is_none() => "Tap your guess.".into(),
+            Guess if s.platform == Platform::YouTube => "Videos watched from each channel.".into(),
+            Guess => "Messages in both directions.".into(),
+            Vs => match s.vs.as_ref().and_then(|v| v.until) {
+                Some((m, d)) => format!("Both years counted from 1 January to {d} {}, so they match.", MONTHS[m as usize - 1]),
+                None => "Counted the same way for both years.".into(),
+            },
             Weekday => "Totals for each day of the week.".into(),
             Calendar => format!("Brighter days had more {}s. Hover or tap to read one.", unit(s.platform)),
             Binge => format!("A sitting ends after {gap} minutes without a new video. Drag the marker to replay it."),
@@ -554,6 +607,11 @@ impl Page {
             Firsts => s.firsts.iter().map(|m| format!("{}: {}.", m.title, date(m.at.date()))).collect::<Vec<_>>().join(" "),
             Clock => format!("Your busiest hour is {}.", hour_name(s.peak_hour())),
             Weekday => format!("Your busiest day is {}.", DAYS[s.peak_weekday()]),
+            Guess => guess_list(s).map_or(String::new(), |(_, v)| format!("Your number one: {}, {}.", v[0].0, commas(v[0].1 as u64))),
+            Vs => s.vs.as_ref().map_or(String::new(), |v| {
+                let rows = v.rows.iter().map(|(what, now, then)| format!("{what}: {} ({}), {} in {}", commas(*now), change(*now, *then), commas(*then), v.last));
+                format!("{} vs {}. {}. {}", s.period.label(), v.last, rows.collect::<Vec<_>>().join("; "), vs_line(s))
+            }),
             Calendar => "A calendar of your year, day by day.".into(),
             BigDay => s.biggest.as_ref().map_or(String::new(), |b| {
                 format!("Your biggest day was {}, a {}: {}.", date(b.date), DAYS[b.date.weekday().num_days_from_monday() as usize], things(s.platform, b.count as u64))
@@ -589,7 +647,7 @@ impl Page {
 
     /// Should the story wait here until the viewer does something?
     pub fn waits(&self) -> bool {
-        matches!(self.slide, Slide::Weekday | Slide::Type) && self.pick.is_none()
+        matches!(self.slide, Slide::Weekday | Slide::Type | Slide::Guess) && self.pick.is_none()
     }
 
     /// Does a tap here do something on the page, rather than turn it?
@@ -605,6 +663,7 @@ impl Page {
             Slide::Weekday => self.pick.is_none() && stage && (168.0..540.0).contains(&p.y),
             Slide::Calendar => self.claims_across(p) && stage,
             Slide::Type => self.pick.is_none() && stage && (110.0..540.0).contains(&p.y),
+            Slide::Guess => self.pick.is_none() && stage && (GUESS_Y..GUESS_Y + 3.0 * GUESS_PITCH).contains(&p.y),
             Slide::Creators => self.creator_at(p, s).is_some(),
             Slide::Firsts => CARD.contains(p),
             Slide::Summary => stage && (580.0..642.0).contains(&p.y),
@@ -631,6 +690,7 @@ impl Page {
         match self.slide {
             Slide::Weekday if self.pick.is_none() => self.pick = Some(s.peak_weekday()),
             Slide::Type if self.pick.is_none() => self.pick = Some(1),
+            Slide::Guess if self.pick.is_none() => self.pick = guess_list(s).and_then(|(_, v)| guess_options(v.len(), self.seed).iter().position(|&i| i == 0)),
             _ => {}
         }
     }
@@ -655,6 +715,8 @@ impl Page {
             Slide::Instead => self.instead(c, s, &t),
             Slide::Clock => self.clock(c, s, ptr, &t),
             Slide::Weekday => self.weekday(c, s, ptr, &t),
+            Slide::Guess => self.guess(c, s, ptr, &t),
+            Slide::Vs => self.vs(c, s, &t),
             Slide::Calendar => self.calendar(c, s, ptr, &t),
             Slide::BigDay => self.big_day(c, s, &t),
             Slide::Break => self.long_break(c, s, &t),
@@ -1044,6 +1106,89 @@ impl Page {
             c.text(day, L + 14.0 - (1.0 - k) * 60.0, y + 29.5, 20.0, Bold, Left, fade(ink, k));
         }
         act
+    }
+
+    fn guess(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, t: &Theme) -> Option<Act> {
+        let (chats, list) = guess_list(s)?;
+        let opts = guess_options(list.len(), self.seed);
+        let top = &list[0].0;
+        let title = match self.pick {
+            None if chats => "Who did you message the most?".to_string(),
+            None => "Which channel did you watch the most?".to_string(),
+            Some(g) if opts[g] == 0 => format!("{top}. You called it."),
+            Some(g) => format!("It's {top}, not {}.", list[opts[g]].0),
+        };
+        let title_age = if self.pick.is_some() { self.pick_age } else { self.age - 0.1 };
+        for (i, l) in c.wrap(&title, 34.0, Bold, 330.0).iter().take(3).enumerate() {
+            c.reveal(l, L, 92.0 + i as f32 * 40.0, 34.0, Bold, Left, t, title_age - i as f32 * 0.08);
+        }
+        let max = list[0].1.max(1) as f32;
+        let full = W - 2.0 * L;
+        let what = if chats { "message" } else { "video" };
+        let mut act = None;
+        for (i, &rank) in opts.iter().enumerate() {
+            let (name, n) = &list[rank];
+            let y = GUESS_Y + i as f32 * GUESS_PITCH;
+            let h = GUESS_PITCH - 16.0;
+            let k = expo(prog(self.age, 0.25 + i as f32 * 0.07, 0.7));
+            let hot = ptr.over && Rect::new(L, y, full, h).contains(ptr.p);
+            let idle = if hot && self.pick.is_none() { hex(0xD3D5DC) } else { hex(0xE9EAEE) };
+            c.rrect(L - (1.0 - k) * 60.0, y, full, h, 12.0, fade(idle, k));
+            let won = self.pick.is_some() && rank == 0;
+            if self.pick.is_some() {
+                let g = pop(prog(self.pick_age, 0.1 + i as f32 * 0.05, 0.9));
+                let w = (full * *n as f32 / max * g).min(full + 8.0);
+                c.rrect(L, y, w, h, 12.0, if won { accent(c.platform) } else { hex([0xBDF6F4, 0xFFCFDF, 0xD2D2D2][c.platform as usize]) });
+                let count = plural((*n as f32 * expo(prog(self.pick_age, 0.1, 1.0))) as usize, what);
+                let ink = if won && g > 0.9 { WHITE } else { hex(0x3A3D44) };
+                c.text(&count, L + 16.0, y + h - 14.0, 15.0, Bold, Left, ink);
+                if self.pick == Some(i) && !won {
+                    c.text("your guess", L + full - 14.0, y + h - 14.0, 14.0, Bold, Right, hex(0x55585F));
+                }
+            } else if hot && ptr.tap {
+                self.choose(i);
+                act = Some(Act::Kick);
+            }
+            let ink = if won { WHITE } else { BLACK };
+            let size = c.fit(name, Bold, full - 32.0, 22.0);
+            let ny = if self.pick.is_some() { y + 30.0 } else { y + h / 2.0 + 8.0 };
+            c.text(name, L + 16.0 - (1.0 - k) * 60.0, ny, size, Bold, Left, fade(ink, k));
+        }
+        act
+    }
+
+    fn vs(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
+        let v = s.vs.as_ref()?;
+        let age = self.age;
+        let title = format!("{} vs {}", s.period.label(), v.last);
+        c.reveal(&title, L, 100.0, c.fit(&title, Big, W - 2.0 * L, 52.0), Big, Left, t, age - 0.1);
+        let dim = mix(t.bg, t.ink, 0.6);
+        for (i, (what, now, then)) in v.rows.iter().enumerate() {
+            let a = age - 0.35 - i as f32 * 0.15;
+            let y = 136.0 + i as f32 * 86.0;
+            c.text(what, L, y + 18.0, 16.0, Bold, Left, fade(dim, prog(a, 0.0, 0.3)));
+            let n = commas((*now as f32 * expo(prog(a, 0.0, 1.2))).round() as u64);
+            c.reveal(&n, L, y + 60.0, 40.0, Big, Left, t, a);
+            let before = format!("{}: {}", v.last, commas(*then));
+            c.text(&before, L + c.width(&commas(*now), 40.0, Big) + 14.0, y + 58.0, 15.0, Bold, Left, fade(dim, prog(a, 0.4, 0.3)));
+            // The change, in a pill on the right.
+            let label = change(*now, *then);
+            let up = now > then;
+            let k = pop(prog(a, 0.5, 0.6));
+            let pw = c.width(&label, 18.0, Bold) + 24.0;
+            let px = W - L - pw;
+            let fill = if up { accent(c.platform) } else { mix(t.bg, t.ink, 0.18) };
+            c.rrect(px, y + 30.0 - 18.0 * k + 18.0, pw, 36.0 * k, 18.0 * k, fill);
+            if k > 0.6 {
+                c.text(&label, px + pw / 2.0, y + 55.0, 18.0, Bold, Center, if up { WHITE } else { t.ink });
+            }
+        }
+        let line = vs_line(s);
+        if !line.is_empty() {
+            let y = 136.0 + v.rows.len() as f32 * 86.0 + 26.0;
+            c.para(&line, L, y.min(500.0), 20.0, Bold, Left, W - 2.0 * L, t.ink, age - 0.4 - v.rows.len() as f32 * 0.15);
+        }
+        None
     }
 
     fn calendar(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, t: &Theme) -> Option<Act> {
@@ -2041,6 +2186,8 @@ impl Page {
 }
 
 const DIAL: Vec2 = vec2(195.0, 344.0);
+const GUESS_Y: f32 = 230.0;
+const GUESS_PITCH: f32 = 92.0;
 /// Top and bottom of the sitting timeline.
 const TRACK: (f32, f32) = (250.0, 486.0);
 const GRID_Y: f32 = 124.0;
@@ -2084,6 +2231,20 @@ fn reason(s: &Stats) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guesses_offer_the_answer_and_two_others() {
+        for n in 3..=7 {
+            for seed in 0..200 {
+                let o = guess_options(n, seed);
+                assert!(o.contains(&0) && o.iter().all(|&i| i < n.min(5)), "{n} {seed} {o:?}");
+                assert!(o[0] != o[1] && o[1] != o[2] && o[0] != o[2]);
+            }
+        }
+        let first: std::collections::HashSet<_> = (0..50).map(|s| guess_options(5, s)[0]).collect();
+        assert!(first.len() >= 3, "the answer moves around");
+        assert_eq!([change(140, 100), change(88, 100), change(100, 100), change(500, 100)], ["+40%", "\u{2013}12%", "the same", "×5"]);
+    }
 
     #[test]
     fn plans_fit_the_hours_and_mix_things_up() {

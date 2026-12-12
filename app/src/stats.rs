@@ -178,6 +178,8 @@ pub struct Stats {
     pub days: Vec<NaiveDate>,
     pub break_: Option<Break>,
     pub graveyard: Option<Graveyard>,
+    /// This year next to the one before, when both are covered.
+    pub vs: Option<VsYear>,
     pub shares: usize,
     pub posts: usize,
     pub post_likes: u64,
@@ -257,6 +259,89 @@ fn graveyard(d: &Dataset, period: Period) -> Option<Graveyard> {
     let watched = added.iter().filter(|w| seen(w)).count();
     let oldest = added.iter().find(|w| !seen(w)).map(|w| w.0.date());
     (added.len() >= 5).then_some(Graveyard { saved: added.len(), watched, oldest })
+}
+
+/// A year set against the one before it, over the same stretch of the
+/// calendar, so an export made in June compares January to June with January
+/// to June.
+pub struct VsYear {
+    pub last: i32,
+    /// The last day counted in each year, if it isn't 31 December.
+    pub until: Option<(u32, u32)>,
+    /// What's counted, this year and last.
+    pub rows: Vec<(&'static str, u64, u64)>,
+    /// The number one this year and last, and what it's the number one of.
+    pub top: Option<(&'static str, String, String)>,
+}
+
+fn vs_year(d: &Dataset, period: Period) -> Option<VsYear> {
+    let Period::Year(y) = period else { return None };
+    // Only the year the export ends in is cut short.
+    let end = d.activity.iter().max()?.date();
+    let until = if end.year() > y { (12, 31) } else { (end.month(), end.day()) };
+    let within = |t: &NaiveDateTime, year: i32| t.year() == year && (t.month(), t.day()) <= until;
+    // Each kind of thing only counts if its history reaches back before last
+    // year began; TikTok, for one, keeps only a few months of watching.
+    let start = NaiveDate::from_ymd_opt(y - 1, 1, 8)?.and_hms_opt(0, 0, 0)?;
+    let pair = |v: Vec<NaiveDateTime>| -> Option<(Vec<NaiveDateTime>, Vec<NaiveDateTime>)> {
+        if *v.iter().min()? > start {
+            return None;
+        }
+        let pick = |year| v.iter().copied().filter(|t| within(t, year)).collect::<Vec<_>>();
+        Some((pick(y), pick(y - 1)))
+    };
+    let days = |v: &[NaiveDateTime]| v.iter().map(|t| t.date()).collect::<HashSet<_>>().len();
+    let (now, then) = pair(d.activity.clone())?;
+    if days(&now) < 30 || days(&then) < 30 {
+        return None;
+    }
+    let times = |v: &[(NaiveDateTime, String)]| v.iter().map(|x| x.0).collect::<Vec<_>>();
+    let sent: Vec<_> = d.chats.iter().flat_map(|c| c.messages.iter().filter(|m| m.1).map(|m| m.0)).collect();
+    let mut rows = vec![];
+    type Pair = Option<(Vec<NaiveDateTime>, Vec<NaiveDateTime>)>;
+    fn add(rows: &mut Vec<(&'static str, u64, u64)>, label: &'static str, v: Pair) {
+        if let Some((a, b)) = v {
+            rows.push((label, a.len() as u64, b.len() as u64));
+        }
+    }
+    if d.platform == Platform::Instagram {
+        add(&mut rows, "Moments", Some((now.clone(), then.clone())));
+        add(&mut rows, "Likes given", pair(times(&d.likes)));
+        add(&mut rows, "Messages sent", pair(sent));
+        add(&mut rows, "Posts and stories", pair(d.posts.iter().map(|p| p.0).chain(d.stories.iter().copied()).collect()));
+    } else {
+        let watched = pair(d.watches.clone());
+        if let Some((a, b)) = &watched {
+            let pace = Pace::of(d.platform);
+            let hours = |w: &[NaiveDateTime]| (sittings(w, &pace).0 as f64 / 3600.0).round() as u64;
+            rows.push(("Videos watched", a.len() as u64, b.len() as u64));
+            rows.push(("Hours watched", hours(a), hours(b)));
+        }
+        add(&mut rows, "Likes given", pair(times(&d.likes)));
+        add(&mut rows, "Searches", pair(times(&d.searches)));
+        add(&mut rows, "Comments", pair(times(&d.comments)));
+        add(&mut rows, "Messages sent", pair(sent));
+    }
+    // A handful either way makes a silly percentage.
+    rows.retain(|r| r.1 >= 10 && r.2 >= 10);
+    rows.truncate(4);
+    let best = |names: Vec<String>| top(names.into_iter(), 1).pop().map(|x| x.0);
+    let top = match d.platform {
+        Platform::YouTube => {
+            let of = |year| best(d.views.iter().filter(|v| within(&v.at, year)).map(|v| printable(&v.by)).collect());
+            pair(d.views.iter().map(|v| v.at).collect()).and(of(y).zip(of(y - 1))).map(|(a, b)| ("channel", a, b))
+        }
+        Platform::Instagram => {
+            let of = |year| {
+                let names = d.chats.iter().filter(|c| !c.group).flat_map(|c| c.messages.iter().filter(|m| within(&m.0, year)).map(|_| printable(&c.with)));
+                best(names.collect())
+            };
+            let all: Vec<_> = d.chats.iter().flat_map(|c| c.messages.iter().map(|m| m.0)).collect();
+            pair(all).and(of(y).zip(of(y - 1))).map(|(a, b)| ("chat", a, b))
+        }
+        Platform::TikTok => None,
+    };
+    (rows.len() >= 2).then_some(VsYear { last: y - 1, until: (until != (12, 31)).then_some(until), rows, top })
 }
 
 /// A new conversation starts after this long without a message. Seconds.
@@ -449,6 +534,7 @@ impl Stats {
             days: daily.keys().copied().collect(),
             break_: longest_break(&daily),
             graveyard: graveyard(d, period),
+            vs: vs_year(d, period),
             starters,
             replies,
             shares: count(&d.shares),
@@ -652,6 +738,31 @@ mod tests {
         let s = Stats::new(&d, best);
         assert_eq!((s.total, s.streak, s.peak_hour()), (28, 28, 20));
         assert_eq!(Stats::new(&d, Period::AllTime).total, 29);
+    }
+
+    #[test]
+    fn compares_the_same_stretch_of_last_year() {
+        let mut d = Dataset::new(Platform::YouTube);
+        // Two videos a day from 1 January 2025 to 30 June 2026, three a day in 2026.
+        let mut day = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        while day <= NaiveDate::from_ymd_opt(2026, 6, 30).unwrap() {
+            for i in 0..if day.year() == 2026 { 3 } else { 2 } {
+                d.watches.push(day.and_hms_opt(20, i * 2, 0).unwrap());
+            }
+            day = day.succ_opt().unwrap();
+        }
+        d.activity = d.watches.clone();
+        // Searches only began in 2026, so they can't be compared.
+        d.searches = vec![(at("2026-03-01 10:00:00"), "ramen".into())];
+        let v = Stats::new(&d, Period::Year(2026)).vs.unwrap();
+        assert_eq!((v.last, v.until), (2025, Some((6, 30))));
+        assert_eq!(v.rows[0], ("Videos watched", 181 * 3, 181 * 2));
+        assert_eq!(v.rows.len(), 2);
+        assert!(Stats::new(&d, Period::Year(2025)).vs.is_none());
+        assert!(Stats::new(&d, Period::AllTime).vs.is_none());
+        // TikTok-style history that starts this year compares nothing.
+        d.watches.retain(|t| t.year() == 2026);
+        assert!(Stats::new(&d, Period::Year(2026)).vs.is_none());
     }
 
     #[test]
