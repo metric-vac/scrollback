@@ -28,6 +28,7 @@ pub enum Slide {
     Total,
     Firsts,
     Time,
+    Instead,
     Clock,
     Weekday,
     Calendar,
@@ -39,6 +40,9 @@ pub enum Slide {
     Searches,
     Comments,
     Chats,
+    Starters,
+    Replies,
+    Words,
     Posts,
     Extras,
     Type,
@@ -98,6 +102,7 @@ pub fn build(s: &Stats) -> Vec<Page> {
         (Firsts, s.firsts.len() >= 2),
         (Creators, s.top_creators.len() >= 3),
         (Time, s.seconds > 3600),
+        (Instead, !ig && !plans(s.est_hours()).is_empty()),
         (Clock, s.total > 0),
         (Weekday, s.total >= 20),
         (Calendar, s.total > 0),
@@ -108,6 +113,9 @@ pub fn build(s: &Stats) -> Vec<Page> {
         (Searches, s.top_searches.len() >= 2 && s.top_searches[0].1 > 1),
         (Comments, s.top_words.len() >= 2),
         (Chats, !s.top_chats.is_empty()),
+        (Starters, ig && s.starters.len() >= 2),
+        (Replies, ig && s.replies.is_some()),
+        (Words, ig && book(s.words).is_some()),
         (Posts, !put_in(s).is_empty()),
         (Extras, extras(s).len() >= 2),
         (Type, s.total >= 50),
@@ -199,6 +207,115 @@ fn under(number: &str, size: f32) -> f32 {
     if number.contains(',') { 24.0 + size * 0.22 } else { 38.0 }
 }
 
+/// Things the hours could have gone on instead: typical hours, what it is, and
+/// a group so one set doesn't learn two languages or study astrophysics twice.
+const SKILLS: [(f32, &str, u8); 12] = [
+    // UK degrees are 360 credits of 10 notional study hours each.
+    (3600.0, "studied for a whole degree in astrophysics", 0),
+    // The US Foreign Service Institute's class hours to working proficiency.
+    (2200.0, "learned Japanese well enough to work in it", 1),
+    (600.0, "learned Spanish well enough to work in it", 1),
+    // Twelve full-time weeks.
+    (500.0, "finished a full-time coding bootcamp", 2),
+    // A 15-credit module.
+    (150.0, "passed a university module in astrophysics", 0),
+    (100.0, "learned enough piano to play simple pieces", 3),
+    // Two hours a dish.
+    (100.0, "learned to cook 50 new dishes", 4),
+    // The FAA's minimum is 40 flight hours; most people need 60 to 75.
+    (70.0, "earned a private pilot's licence", 5),
+    // The UK's DVSA gives 45 hours of lessons as the average.
+    (45.0, "learned to drive", 6),
+    // About 587,000 words at 250 a minute.
+    (39.0, "read War and Peace, cover to cover", 7),
+    (20.0, "learned to touch type", 8),
+    (10.0, "learned to solve a Rubik's cube", 9),
+];
+
+/// Sets of [`SKILLS`] (by index) that fit in `h` hours together, two to four
+/// each, biggest first. Nothing takes more than 60% of the time, so a set
+/// is a mix rather than one huge thing; later sets leave out the earlier
+/// sets' first choices, for variety.
+fn plans(h: f32) -> Vec<Vec<usize>> {
+    let mut out: Vec<Vec<usize>> = vec![];
+    for skip in 0..4 {
+        let (mut left, mut groups, mut set, mut skipped) = (h, vec![], vec![], 0);
+        for (i, &(need, _, g)) in SKILLS.iter().enumerate() {
+            if need > left || need > h * 0.6 || groups.contains(&g) || set.len() == 4 {
+                continue;
+            }
+            if skipped < skip {
+                skipped += 1;
+                continue;
+            }
+            left -= need;
+            groups.push(g);
+            set.push(i);
+        }
+        if set.len() >= 2 && !out.contains(&set) {
+            out.push(set);
+        }
+    }
+    out
+}
+
+/// Rough word counts of well-known books, shortest first.
+const BOOKS: [(&str, u64); 11] = [
+    ("the Declaration of Independence", 1_320),
+    ("The Cat in the Hat", 1_626),
+    ("Macbeth", 17_000),
+    ("The Old Man and the Sea", 26_600),
+    ("Animal Farm", 30_000),
+    ("The Great Gatsby", 47_000),
+    ("the first Harry Potter book", 77_000),
+    ("The Hobbit", 95_000),
+    ("Pride and Prejudice", 122_000),
+    ("Moby-Dick", 206_000),
+    ("War and Peace", 587_000),
+];
+
+/// The longest book `words` beats, and how many times over.
+fn book(words: u64) -> Option<(&'static str, u64)> {
+    BOOKS.iter().rev().find(|b| words >= b.1).map(|b| (b.0, words / b.1))
+}
+
+fn book_line(words: u64) -> String {
+    match book(words) {
+        Some((title, 1)) => format!("That's longer than {title}."),
+        Some((title, n)) => format!("That's {title}, {n} times over."),
+        None => String::new(),
+    }
+}
+
+/// A reply time as a number and its unit.
+fn wait(secs: i64) -> (String, &'static str) {
+    match secs {
+        s if s < 90 => (s.max(1).to_string(), if s <= 1 { "second" } else { "seconds" }),
+        s if s < 90 * 60 => ((s / 60).to_string(), "minutes"),
+        s => (format!("{:.1}", s as f32 / 3600.0).replace(".0", ""), "hours"),
+    }
+}
+
+fn wait_text(secs: i64) -> String {
+    let (n, unit) = wait(secs);
+    format!("{n} {unit}")
+}
+
+/// Who leans which way in the chat furthest from even.
+fn starter_line(s: &Stats) -> String {
+    let Some((name, them, all)) = s.starters.iter().max_by_key(|c| (c.1 as i64 * 2 - c.2 as i64).abs() * 1000 / c.2 as i64) else {
+        return String::new();
+    };
+    let share = *them as f32 / *all as f32;
+    if share >= 0.7 {
+        format!("{name} reaches out first {:.0}% of the time.", share * 100.0)
+    } else if share <= 0.3 {
+        format!("You start {:.0}% of your chats with {name}.", (1.0 - share) * 100.0)
+    } else {
+        "Pretty even, all round.".into()
+    }
+}
+
 fn one_in(s: &Stats) -> usize {
     (s.total as f32 / s.likes.max(1) as f32).round().max(1.0) as usize
 }
@@ -238,9 +355,9 @@ impl Page {
                 let logo = Theme { tuck: vec2(34.0, 44.0), ..t(BLACK, CYAN, RED, WHITE, WHITE, [CYAN, RED]) };
                 match self.slide {
                     Intro | Summary => logo,
-                    Total | Binge | Chats | Rewatch | Firsts => red,
+                    Total | Binge | Chats | Rewatch | Firsts | Starters | Replies | Words => red,
                     Time | Searches | Type | Creators => cyan,
-                    Weekday | Likes | Posts | Songs | Extras => white,
+                    Weekday | Likes | Posts | Songs | Extras | Instead => white,
                     Clock | Comments => dark,
                     Calendar => black,
                 }
@@ -255,9 +372,9 @@ impl Page {
                 let paper = t(WHITE, hex(0xFFF3F7), hex(0xFFD9E4), hex(0xFFD08A), BLACK, [BLACK, BLACK]);
                 match self.slide {
                     Intro | Summary => sunset,
-                    Total | Searches | Posts => dusk,
-                    Creators | Calendar | Songs => night,
-                    Weekday | Comments | Time | Extras => paper,
+                    Total | Searches | Posts | Starters => dusk,
+                    Creators | Calendar | Songs | Replies => night,
+                    Weekday | Comments | Time | Extras | Instead | Words => paper,
                     Clock | Chats | Binge => sunset,
                     Likes | Type | Rewatch | Firsts => rose,
                 }
@@ -268,7 +385,7 @@ impl Page {
                 let white = t(WHITE, hex(0xF2F2F2), hex(0xF2F2F2), hex(0xE9E9E9), YT_INK, [BLACK, BLACK]);
                 match self.slide {
                     Total | Binge | Songs => red,
-                    Creators | Weekday | Searches | Posts | Likes => white,
+                    Creators | Weekday | Searches | Posts | Likes | Instead => white,
                     _ => dark,
                 }
             }
@@ -290,6 +407,7 @@ impl Page {
                 "Estimated from the gaps between videos. The water line is your share of waking hours: {:.0}%.",
                 (waking_share(s) * 100.0).max(1.0)
             ),
+            Instead => "Typical hours, from course guides and licence minimums. Tap for another set.".into(),
             Firsts => "The earliest in your export. Tap the card for the next one.".into(),
             Clock => "Drag around the dial to check any hour.".into(),
             Weekday if self.pick.is_none() => "Tap your guess.".into(),
@@ -304,6 +422,9 @@ impl Page {
             Searches => "Bigger bubbles came up more often. Throw them around.".into(),
             Comments => "Your most used words, with filler like \"the\" left out.".into(),
             Chats => "Messages in both directions.".into(),
+            Starters => "A new conversation starts after 6 quiet hours. Group chats are left out.".into(),
+            Replies => "The middle of all your reply times, so one slow answer doesn't count for much. Group chats are left out.".into(),
+            Words => "Only what you typed: shares, reactions and media don't count. Book lengths are rough.".into(),
             Posts if s.platform == Platform::Instagram => "Counted from your posts, stories and followers files.".into(),
             Posts if s.platform == Platform::YouTube => "From the comments, uploads and playlists in your export.".into(),
             Extras if s.platform == Platform::TikTok => "From your favourites, reposts and LIVEs you watched.".into(),
@@ -324,6 +445,10 @@ impl Page {
             Total if s.platform == Platform::Instagram => format!("You tapped, typed or posted {} times.", n(s.total)),
             Total => format!("You watched {}, about {} a day.", plural(s.total, "video"), n(s.per_day())),
             Time => format!("That took about {} hours.", hours_text(s.est_hours())),
+            Instead => {
+                let set = plans(s.est_hours()).swap_remove(0);
+                format!("In that time you could have {}.", set.iter().map(|&i| SKILLS[i].1).collect::<Vec<_>>().join("; "))
+            }
             Firsts => s.firsts.iter().map(|m| format!("{}: {}.", m.title, date(m.at.date()))).collect::<Vec<_>>().join(" "),
             Clock => format!("Your busiest hour is {}.", hour_name(s.peak_hour())),
             Weekday => format!("Your busiest day is {}.", DAYS[s.peak_weekday()]),
@@ -336,6 +461,14 @@ impl Page {
             Searches => format!("Your top searches: {}.", list(&s.top_searches)),
             Comments => format!("Your most used words in comments: {}.", list(&s.top_words)),
             Chats => format!("The people you messaged most: {}.", list(&s.top_chats)),
+            Starters => {
+                let rows = s.starters.iter().map(|(name, them, all)| format!("{name} started {them} of {all}"));
+                format!("Who starts your conversations: {}. {}", rows.collect::<Vec<_>>().join("; "), starter_line(s))
+            }
+            Replies => s.replies.as_ref().map_or(String::new(), |r| {
+                format!("You usually reply in {}, and they take {}.", wait_text(r.you), wait_text(r.them))
+            }),
+            Words => format!("You typed {} words in messages. {}", commas(s.words), book_line(s.words)),
             Posts | Extras => {
                 let rows = if self.slide == Posts { put_in(s) } else { extras(s) };
                 rows.iter().map(|(n, what)| format!("{} {what}", commas(*n))).collect::<Vec<_>>().join(", ") + "."
@@ -357,7 +490,7 @@ impl Page {
         match self.slide {
             Slide::Intro => years > 1 && stage && (CHIP_Y - 6.0..CHIP_Y + 40.0).contains(&p.y),
             Slide::Total => s.platform != Platform::Instagram && middle,
-            Slide::Time => middle,
+            Slide::Time | Slide::Instead => middle,
             Slide::Likes => middle,
             Slide::Clock => p.distance(DIAL) < 178.0,
             Slide::Weekday => self.pick.is_none() && stage && (168.0..540.0).contains(&p.y),
@@ -410,6 +543,7 @@ impl Page {
             Slide::Rewatch => self.rewatch(c, s, &t),
             Slide::Songs => self.songs(c, s, &t),
             Slide::Time => self.time(c, s, ptr, clean, &t),
+            Slide::Instead => self.instead(c, s, ptr, clean, &t),
             Slide::Clock => self.clock(c, s, ptr, &t),
             Slide::Weekday => self.weekday(c, s, ptr, &t),
             Slide::Calendar => self.calendar(c, s, ptr, &t),
@@ -418,6 +552,9 @@ impl Page {
             Slide::Searches => self.searches(c, s, ptr, &t),
             Slide::Comments => self.comments(c, s, &t),
             Slide::Chats => self.chats(c, s, &t),
+            Slide::Starters => self.starters(c, s, &t),
+            Slide::Replies => self.replies(c, s, &t),
+            Slide::Words => self.words(c, s, &t),
             Slide::Posts => {
                 self.prints(c, s);
                 self.rows(c, ["What you put", "back in"], &put_in(s), &t)
@@ -651,6 +788,67 @@ impl Page {
                 c.circle(L + 4.0 + j as f32 * 14.0, y + 92.0, 4.0, fade(t.ink, if i == j { 1.0 } else { 0.3 }));
             }
             c.text("Tap for another", L + 12.0 + options.len() as f32 * 14.0, y + 97.0, 15.0, Bold, Left, t.ink);
+        }
+        None
+    }
+
+    fn instead(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, clean: bool, t: &Theme) -> Option<Act> {
+        let h = s.est_hours();
+        let sets = plans(h);
+        if self.pick.is_none() {
+            self.choose(0);
+            self.pick_age = self.age;
+        } else if ptr.tap {
+            self.choose((self.pick.unwrap() + 1) % sets.len());
+        }
+        let pick = self.pick.unwrap() % sets.len();
+        let set = &sets[pick];
+        let age = self.pick_age;
+        let first = self.age;
+        let lead = format!("In those {} hours,", hours_text(h));
+        c.reveal(&lead, L, 92.0, c.fit(&lead, Bold, W - 2.0 * L, 30.0), Bold, Left, t, first - 0.1);
+        c.reveal("you could have", L, 128.0, 30.0, Bold, Left, t, first - 0.2);
+
+        let mark = accent(c.platform);
+        let mut y = 196.0;
+        for (n, &i) in set.iter().enumerate() {
+            let (need, what, _) = SKILLS[i];
+            let a = age - 0.4 - n as f32 * 0.35;
+            let k = pop(prog(a, 0.0, 0.5));
+            c.circle(L + 14.0, y - 6.0, 15.0 * k, mark);
+            if k > 0.5 {
+                let tick = smooth(prog(a, 0.15, 0.25));
+                let (p, q, r) = (vec2(L + 7.0, y - 6.0), vec2(L + 12.0, y), vec2(L + 22.0, y - 13.0));
+                c.stroke(p, p.lerp(q, (tick * 2.0).min(1.0)), 3.5, WHITE);
+                if tick > 0.5 {
+                    c.stroke(q, q.lerp(r, tick * 2.0 - 1.0), 3.5, WHITE);
+                }
+            }
+            let end = c.para(what, L + 42.0, y, 21.0, Bold, Left, W - 2.0 * L - 42.0, t.ink, a);
+            c.para(&format!("about {} hours", hours_text(need)), L + 42.0, end - 2.0, 15.0, Bold, Left, 280.0, fade(t.ink, 0.6), a - 0.1);
+            y = end + 44.0;
+        }
+
+        // The hours as one bar, filling up thing by thing.
+        let (bw, by) = (W - 2.0 * L, 566.0);
+        c.rrect(L, by, bw, 14.0, 7.0, fade(t.ink, 0.12));
+        let mut x = L;
+        for (n, &i) in set.iter().enumerate() {
+            let k = smooth(prog(age - 0.4 - n as f32 * 0.35, 0.1, 0.5));
+            let w = bw * (SKILLS[i].0 / h).min(1.0) * k;
+            c.rrect(x, by, w, 14.0, 7.0, fade(mark, 1.0 - n as f32 * 0.2));
+            x += w;
+        }
+        let used: f32 = set.iter().map(|&i| SKILLS[i].0).sum();
+        let spare = h - used;
+        let rest = if spare >= 1.5 { format!("and still had {} hours left over.", hours_text(spare)) } else { "with hardly an hour to spare.".into() };
+        let a = age - 0.6 - set.len() as f32 * 0.35;
+        c.para(&rest, L, by + 40.0, 18.0, Bold, Left, bw, t.ink, a);
+        if !clean && sets.len() > 1 {
+            for j in 0..sets.len() {
+                c.circle(L + 4.0 + j as f32 * 14.0, by + 72.0, 4.0, fade(t.ink, if j == pick { 1.0 } else { 0.3 }));
+            }
+            c.text("Tap for another", L + 12.0 + sets.len() as f32 * 14.0, by + 77.0, 15.0, Bold, Left, fade(t.ink, prog(a, 0.0, 0.3)));
         }
         None
     }
@@ -1010,6 +1208,104 @@ impl Page {
     }
 
     /// A few of the viewer's own pictures, scattered beside the numbers.
+    fn starters(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
+        let age = self.age;
+        c.reveal("Who texts", L, 92.0, 36.0, Bold, Left, t, age - 0.1);
+        c.reveal("first?", L, 132.0, 36.0, Bold, Left, t, age - 0.18);
+        let w = W - 2.0 * L;
+        for (i, (name, them, all)) in s.starters.iter().enumerate() {
+            let a = age - 0.4 - i as f32 * 0.2;
+            let y = 196.0 + i as f32 * 88.0;
+            let k = smooth(prog(a, 0.2, 0.9));
+            let mine = 1.0 - *them as f32 / *all as f32;
+            let name = c.wrap(name, 19.0, Bold, w - 60.0).into_iter().next().unwrap_or_default();
+            c.para(&name, L, y, 19.0, Bold, Left, w - 60.0, t.ink, a);
+            c.para("You", L + w, y, 19.0, Bold, Right, 60.0, t.ink, a);
+            // Theirs fills from the left, yours from the right, meeting where they split.
+            c.rrect(L, y + 12.0, w, 18.0, 9.0, fade(WHITE, 0.25 * prog(a, 0.0, 0.3)));
+            c.rrect(L, y + 12.0, w * (1.0 - mine) * k, 18.0, 9.0, fade(WHITE, 0.55));
+            let mw = w * mine * k;
+            c.rrect(L + w - mw, y + 12.0, mw, 18.0, 9.0, WHITE);
+            let pct = |x: f32| format!("{:.0}%", x * 100.0 * k);
+            c.para(&pct(1.0 - mine), L, y + 52.0, 16.0, Bold, Left, 100.0, t.ink, a - 0.3);
+            c.para(&pct(mine), L + w, y + 52.0, 16.0, Bold, Right, 100.0, t.ink, a - 0.3);
+        }
+        let a = age - 0.9 - s.starters.len() as f32 * 0.2;
+        c.para(&starter_line(s), L, 196.0 + s.starters.len() as f32 * 88.0 + 20.0, 22.0, Bold, Left, w, t.ink, a);
+        None
+    }
+
+    fn replies(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
+        let r = s.replies.as_ref()?;
+        let age = self.age;
+        c.reveal("You usually reply in", L, 92.0, 30.0, Bold, Left, t, age - 0.1);
+        let (n, unit) = wait(r.you);
+        let size = c.fit(&n, Big, W - 2.0 * L, 130.0);
+        let y = 108.0 + size * 0.74;
+        c.reveal(&n, L, y, size, Big, Left, t, age - 0.2);
+        c.reveal(unit, L, y + under(&n, size), 30.0, Bold, Left, t, age - 0.35);
+        let them = format!("Your friends take {}.", wait_text(r.them));
+        let y = c.para(&them, L, y + under(&n, size) + 44.0, 20.0, Bold, Left, W - 2.0 * L, t.ink, age - 0.7) - 20.0;
+
+        // Bars on a log scale, so seconds and hours fit on one page.
+        let longest = r.chats.iter().map(|c| c.1.max(c.2)).max().unwrap_or(1).max(60) as f32;
+        let len = |x: i64| (1.0 + x as f32).ln() / (1.0 + longest).ln();
+        let you_ink = accent(c.platform);
+        let (bx, bw) = (L, W - 2.0 * L - 112.0);
+        for (i, (name, you, they)) in r.chats.iter().enumerate() {
+            let a = age - 1.0 - i as f32 * 0.18;
+            let k = expo(prog(a, 0.15, 1.0));
+            let y = y + 52.0 + i as f32 * 78.0;
+            let name = c.wrap(name, 18.0, Bold, W - 2.0 * L).into_iter().next().unwrap_or_default();
+            c.para(&name, L, y, 18.0, Bold, Left, W - 2.0 * L, t.ink, a);
+            for (j, (x, ink, who)) in [(*you, you_ink, "you"), (*they, fade(WHITE, 0.6), "them")].into_iter().enumerate() {
+                let yy = y + 12.0 + j as f32 * 18.0;
+                c.rrect(bx, yy, (bw * len(x) * k).max(6.0), 11.0, 5.5, fade(ink, prog(a, 0.0, 0.3)));
+                let (n, unit) = wait(x);
+                let label = format!("{who} {n} {}", &unit[..if unit == "seconds" || unit == "second" { 1 } else if unit == "minutes" { 3 } else { 1 }]);
+                c.text(&label, W - L, yy + 11.0, 14.0, Bold, Right, fade(t.ink, prog(a, 0.3, 0.3)));
+            }
+        }
+        None
+    }
+
+    fn words(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
+        let (title, times) = book(s.words)?;
+        let age = self.age;
+        c.reveal("You typed", L, 92.0, 30.0, Bold, Left, t, age - 0.1);
+        let total = commas(s.words);
+        let size = c.fit(&total, Big, W - 2.0 * L, 130.0);
+        let y = 108.0 + size * 0.74;
+        c.reveal(&commas((s.words as f32 * expo(prog(age, 0.2, 1.6))).round() as u64), L, y, size, Big, Left, t, age - 0.2);
+        c.reveal("words in messages", L, y + under(&total, size), 30.0, Bold, Left, t, age - 0.35);
+
+        // A pile of the book, one copy per time over, dropping in.
+        let n = times.min(6) as usize;
+        let base = y + under(&total, size) + 52.0 + n as f32 * 40.0;
+        for i in 0..n {
+            let a = age - 1.0 - i as f32 * 0.22;
+            let k = pop(prog(a, 0.0, 0.6));
+            if k <= 0.0 {
+                continue;
+            }
+            let w = 300.0 - ((i * 37) % 5) as f32 * 14.0;
+            let x = L + 8.0 + ((i * 53) % 7) as f32 * 4.0;
+            let top = base - (i + 1) as f32 * 40.0 - (1.0 - k) * 120.0;
+            let ink = ramp(&GRAM, i as f32 / 5.0);
+            c.rrect(x, top, w, 36.0, 4.0, fade(ink, prog(a, 0.0, 0.15)));
+            c.rrect(x + 14.0, top, 4.0, 36.0, 0.0, fade(WHITE, 0.5 * prog(a, 0.0, 0.15)));
+            c.text(title, x + 30.0, top + 24.0, c.fit(title, Bold, w - 44.0, 16.0), Bold, Left, fade(WHITE, prog(a, 0.1, 0.2)));
+        }
+        let a = age - 1.2 - n as f32 * 0.22;
+        let end = c.para(&book_line(s.words), L, base + 40.0, 22.0, Bold, Left, W - 2.0 * L, t.ink, a);
+        let hours = s.words as f32 / 36.0 / 60.0;
+        if hours >= 1.0 {
+            let typing = format!("About {} hours of typing, at 36 words a minute on a phone.", hours_text(hours));
+            c.para(&typing, L, end + 6.0, 16.0, Bold, Left, W - 2.0 * L, fade(t.ink, 0.6), a - 0.15);
+        }
+        None
+    }
+
     fn prints(&self, c: &Canvas, s: &Stats) {
         for (i, path) in s.some_pictures(3).enumerate() {
             let k = pop(prog(self.age, 0.5 + i as f32 * 0.16, 0.8));
@@ -1554,5 +1850,35 @@ fn reason(s: &Stats) -> String {
         Kind::Superfan => format!("{:.0}% of your videos came from {}.", s.top_share() * 100.0, top()),
         Kind::Surfer => format!("You watched {} different channels.", commas(s.creators as u64)),
         Kind::Regular => format!("You showed up on {}, about {} each time.", plural(s.active_days, "day"), plural(s.per_day(), unit(s.platform))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plans_fit_the_hours_and_mix_things_up() {
+        assert!(plans(20.0).is_empty());
+        for h in [40.0, 527.0, 1380.0, 9000.0] {
+            let sets = plans(h);
+            assert!(!sets.is_empty(), "{h}");
+            for set in &sets {
+                assert!((2..=4).contains(&set.len()));
+                assert!(set.iter().map(|&i| SKILLS[i].0).sum::<f32>() <= h);
+                let mut g: Vec<_> = set.iter().map(|&i| SKILLS[i].2).collect();
+                g.dedup();
+                assert_eq!(g.len(), set.len());
+            }
+        }
+        let big = &plans(1380.0)[0];
+        assert_eq!(book(1_000), None);
+        assert_eq!(book(30_182), Some(("Animal Farm", 1)));
+        assert_eq!(book(6_145), Some(("The Cat in the Hat", 3)));
+        assert_eq!(wait_text(29), "29 seconds");
+        assert_eq!(wait_text(600), "10 minutes");
+        assert_eq!(wait_text(5400), "1.5 hours");
+        assert_eq!(wait_text(7200), "2 hours");
+        assert_eq!(SKILLS[big[0]].1, "learned Spanish well enough to work in it");
     }
 }

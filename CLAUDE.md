@@ -1,6 +1,6 @@
 # Scrollback
 
-A website that plays a TikTok, Instagram or YouTube data export back as an interactive, animated "wrapped". It detects the platform from the file and takes on that app's look and motion. The folder is still called `tiktok_wrapped` because it began as a TikTok-only desktop app. "Scrollback" is a name Claude picked; the user hasn't objected, but it isn't settled.
+A website that plays a TikTok, Instagram or YouTube data export back as an interactive, animated "wrapped". It detects the platform from the file and takes on that app's look and motion. It began as a TikTok-only desktop app called `tiktok_wrapped`; the folder is now `scrollback`. After that rename the server's build script kept the old path until `touch server/build.rs`. "Scrollback" is a name Claude picked; the user hasn't objected, but it isn't settled.
 
 `README.md` covers features, controls, privacy, how the numbers are worked out, and deployment. This file is for picking the work back up.
 
@@ -13,6 +13,8 @@ A website that plays a TikTok, Instagram or YouTube data export back as an inter
 - Their real Instagram export is in `Instagram/` (one zip, git-ignored). It loads and plays, its totals matched an independent count, and all 333 of its post and story pictures decode.
 - Added on 11 December 2026: the viewer's own pictures, a page of firsts, "And the little things" (Instagram), and YouTube's comments, live chats, uploads and playlists.
 - Their real TikTok export is in `tiktok/` (one zip holding `user_data_tiktok.json`, git-ignored). On 12 December 2026 it was checked: every count the parser produces matched an independent count, and the zip plays in headless Chromium without errors.
+- Added on 12 December 2026 for TikTok and YouTube: a page after the hours, "In those N hours, you could have", with sets of things (a language, a pilot's licence, piano…) that fit in the hours together; tap for another set. Plays in headless Chromium with real data.
+- Added on 12 December 2026 for Instagram, after "The people you messaged most": "Who texts first?" (who opens each conversation after 6 quiet hours), "You usually reply in" (median reply times, you and them, per chat) and "You typed N words in messages" (compared with a book, plus typing time at 36 words a minute). Group chats are left out of the first two. Words skip shares, media, calls, reactions and Instagram's own lines such as "sent an attachment". Claude saw the words page with real data, the other two only with demo data, since they show names. All three play in headless Chromium with the real export.
 - Added on 12 December 2026 for TikTok: favourites, reposts, LIVE comments and saved sounds on "And the little things", group chats, a page of firsts (comment, message, search), a note on the Total page when watch history starts late, and a summary that leaves out zeros.
 
 ## Next
@@ -20,7 +22,8 @@ A website that plays a TikTok, Instagram or YouTube data export back as an inter
 1. Get the user's verdict on the pages Claude hasn't seen with real data: anything with names, titles, searches, words, chats or their pictures. Claude only looked at number pages, and checked the rest with made-up data. "All time" and 2023 are the fullest periods on Instagram; 2026 has few stories and no posts. On TikTok, "All time" and 2026 are full; 2021 to 2025 only have comments, posts, favourites and (from 2024) chats.
 2. TikTok sections still unread, by choice so far: hashtags, profile views, mini drama history, gifts and coins, login history, ads. Login history and ads stay out.
 3. An idea offered but not answered: more designed letter tiles for YouTube channels, or real channel pictures as an off-by-default option that says what it sends.
-4. Before every push, check that no export files are tracked. `.gitignore` covers zips, history and `user_data` files, and the `youtube/`, `Instagram/` and `TikTok/` folders, but **not** an export unzipped anywhere else.
+4. Instagram has no watch time (`videos_watched.json` covers only the last week), so it has no hours page. The message pages could also work for TikTok chats, which would need words counted from TikTok's `Content` field; not offered yet.
+5. Before every push, check that no export files are tracked. `.gitignore` covers zips, history and `user_data` files, and the `youtube/`, `Instagram/` and `TikTok/` folders, but **not** an export unzipped anywhere else.
 
 ## Run and check
 
@@ -69,6 +72,7 @@ Needs `rustup target add wasm32-unknown-unknown` once per machine; already done 
 - macroquad is pinned because `web/gl.js` must match its miniquad version. That file also has one local edit, a 2x cap on pixel density.
 - Shader noise must not use the usual `sin(dot(...))` hash: it broke at large coordinates and left a black wedge across the page.
 - `Feed::warm` draws every page once before a show starts, so glyphs aren't created mid-animation.
+- YouTube logs "glBindTexture called with an already deleted texture ID 30" once in headless Chromium. It happened before the 12 December changes too and nothing visibly breaks.
 - Tested in headless Chromium only, at desktop and phone sizes. Not tested: Firefox, Safari, a real phone, dragging files onto the page.
 
 ## Privacy

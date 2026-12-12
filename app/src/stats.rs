@@ -167,6 +167,12 @@ pub struct Stats {
     pub sent: usize,
     pub received: usize,
     pub top_chats: Vec<(String, u32)>,
+    /// Words typed into messages the viewer sent.
+    pub words: u64,
+    /// One-to-one chats with enough conversations to tell: name, how many
+    /// conversations the other person began, and how many there were.
+    pub starters: Vec<(String, u32, u32)>,
+    pub replies: Option<Replies>,
     pub shares: usize,
     pub posts: usize,
     pub post_likes: u64,
@@ -181,6 +187,71 @@ pub struct Stats {
     /// well before it: TikTok only keeps the last few months of watching.
     pub watch_from: Option<NaiveDate>,
     pub kind: Kind,
+}
+
+/// A new conversation starts after this long without a message. Seconds.
+const QUIET: i64 = 6 * 3600;
+
+/// Typical time to answer, in seconds: medians, so one reply sent the next
+/// morning doesn't swamp a hundred sent within a minute.
+pub struct Replies {
+    pub you: i64,
+    pub them: i64,
+    /// Name, your median, theirs.
+    pub chats: Vec<(String, i64, i64)>,
+}
+
+fn median(mut v: Vec<i64>) -> i64 {
+    v.sort_unstable();
+    v[v.len() / 2]
+}
+
+/// Who opens conversations and how fast each side answers, in the busiest
+/// one-to-one chats.
+fn conversations(d: &Dataset, period: Period) -> (Vec<(String, u32, u32)>, Option<Replies>) {
+    let mut chats: Vec<(String, Vec<(NaiveDateTime, bool)>)> = d
+        .chats
+        .iter()
+        .filter(|c| !c.group)
+        .map(|c| {
+            let mut m: Vec<_> = c.messages.iter().filter(|m| period.has(&m.0)).map(|m| (m.0, m.1)).collect();
+            m.sort();
+            (printable(&c.with), m)
+        })
+        .filter(|c| !c.0.is_empty() && c.1.len() >= 20)
+        .collect();
+    chats.sort_by_key(|c| std::cmp::Reverse(c.1.len()));
+    let (mut starters, mut per_chat) = (vec![], vec![]);
+    let (mut you, mut them) = (vec![], vec![]);
+    for (name, m) in &chats {
+        let (mut theirs, mut all) = (0, 0);
+        let (mut a, mut b) = (vec![], vec![]);
+        for (i, (t, mine)) in m.iter().enumerate() {
+            let prev = i.checked_sub(1).map(|j| m[j]);
+            match prev {
+                Some((p, _)) if (*t - p).num_seconds() < QUIET => {}
+                _ => {
+                    all += 1;
+                    theirs += !mine as u32;
+                    continue;
+                }
+            }
+            let (p, was_mine) = prev.unwrap();
+            if was_mine != *mine {
+                (if *mine { &mut a } else { &mut b }).push((*t - p).num_seconds());
+            }
+        }
+        if all >= 6 && starters.len() < 4 {
+            starters.push((name.clone(), theirs, all));
+        }
+        if a.len() >= 10 && b.len() >= 10 && per_chat.len() < 4 {
+            per_chat.push((name.clone(), median(a.clone()), median(b.clone())));
+        }
+        you.extend(a);
+        them.extend(b);
+    }
+    let replies = (you.len() >= 20 && them.len() >= 20 && per_chat.len() >= 2).then(|| Replies { you: median(you), them: median(them), chats: per_chat });
+    (starters, replies)
 }
 
 fn watch_from(d: &Dataset, period: Period) -> Option<NaiveDate> {
@@ -230,7 +301,7 @@ impl Stats {
         let (mut sent, mut received) = (0, 0);
         for c in &d.chats {
             let mut n = 0;
-            for (_, mine) in c.messages.iter().filter(|m| period.has(&m.0)) {
+            for (_, mine, _) in c.messages.iter().filter(|m| period.has(&m.0)) {
                 n += 1;
                 if *mine { sent += 1 } else { received += 1 }
             }
@@ -241,6 +312,8 @@ impl Stats {
         }
         chats.sort_by_key(|c| std::cmp::Reverse(c.1));
         chats.truncate(5);
+        let typed: u64 = d.chats.iter().flat_map(|c| &c.messages).filter(|m| m.1 && period.has(&m.0)).map(|m| m.2 as u64).sum();
+        let (starters, replies) = conversations(d, period);
 
         let in_period = |v: &'_ [(NaiveDateTime, String)]| -> Vec<String> {
             v.iter().filter(|x| period.has(&x.0)).map(|x| x.1.clone()).collect()
@@ -301,6 +374,9 @@ impl Stats {
             sent,
             received,
             top_chats: chats,
+            words: typed,
+            starters,
+            replies,
             shares: count(&d.shares),
             posts: posts.len(),
             post_likes: posts.iter().map(|p| p.1).sum(),
@@ -508,6 +584,34 @@ mod tests {
     fn empty_year_does_not_panic() {
         let s = Stats::new(&Dataset::new(Platform::Instagram), Period::Year(2026));
         assert_eq!((s.total, s.per_day(), s.binge_seconds()), (0, 0, 0));
+    }
+
+    #[test]
+    fn finds_who_starts_and_how_fast_each_side_replies() {
+        use crate::data::Chat;
+        let mut d = Dataset::new(Platform::Instagram);
+        let mut messages = vec![];
+        // Eight conversations a day apart: Bo opens six. Each goes Bo, me in
+        // 30 s, Bo in 90 s, then me with 15 more words.
+        for day in 1..=8 {
+            let t = at(&format!("2026-03-{day:02} 10:00:00"));
+            let bo_first = day > 2;
+            messages.push((t, !bo_first, 0));
+            for (secs, mine) in [(30, bo_first), (120, !bo_first), (150, bo_first)] {
+                messages.push((t + chrono::Duration::seconds(secs), mine, 5));
+            }
+        }
+        messages.reverse();
+        d.chats.push(Chat { with: "Bo".into(), group: false, messages: messages.clone() });
+        d.chats.push(Chat { with: "Bo".into(), group: false, messages: messages.clone() });
+        d.chats.push(Chat { with: "Crew".into(), group: true, messages });
+        let s = Stats::new(&d, Period::Year(2026));
+        assert_eq!(s.starters, [("Bo".to_string(), 6, 8), ("Bo".to_string(), 6, 8)]);
+        let r = s.replies.unwrap();
+        assert_eq!((r.chats.len(), r.chats[0].1, r.chats[0].2), (2, 30, 90));
+        // Group chats count toward words but not toward who starts.
+        // 70 words a chat: 10 on each day Bo opens, 5 on each day I do.
+        assert_eq!(s.words, 210);
     }
 
     #[test]

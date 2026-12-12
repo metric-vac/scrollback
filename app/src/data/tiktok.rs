@@ -142,10 +142,10 @@ fn collect_chats(v: &Value, me: &str, out: &mut Vec<Chat>) {
                         let from = field(msg, "from").and_then(Value::as_str).unwrap_or_default();
                         // Without the viewer's name, only a one-to-one chat says who is who.
                         let mine = if me.is_empty() { !group && from != with } else { from == me };
-                        Some((date(msg)?, mine))
+                        Some((date(msg)?, mine, 0))
                     })
                     .collect();
-                out.push(Chat { with, messages });
+                out.push(Chat { with, group, messages });
             }
             _ => collect_chats(v, me, out),
         }

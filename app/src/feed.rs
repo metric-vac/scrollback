@@ -126,7 +126,7 @@ impl Feed {
     /// Seconds a page plays before moving on. TikTok waits for a swipe.
     fn length(&self, i: usize) -> f32 {
         match self.pages[i].slide {
-            Slide::Time | Slide::Binge => 13.0,
+            Slide::Time | Slide::Binge | Slide::Instead => 13.0,
             Slide::Intro => 7.0,
             Slide::Firsts => 14.0,
             _ => 10.0,

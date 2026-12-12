@@ -154,8 +154,29 @@ fn typed(v: &Value, label: &str) -> Option<String> {
         })
 }
 
-/// When, from whom, and what it carried besides text.
-type Message = (NaiveDateTime, String, Option<(Extra, u32)>);
+/// When, from whom, what it carried besides text, and words typed.
+type Message = (NaiveDateTime, String, Option<(Extra, u32)>, u32);
+
+/// Words typed into a message. Shares, media and calls carry text Instagram
+/// wrote, as do reactions, likes and group changes, so those count nothing.
+/// A word needs a letter or digit, so an emoji alone isn't one.
+fn typed_words(m: &Value) -> u32 {
+    let Value::Object(o) = m else { return 0 };
+    let made = ["share", "photos", "videos", "audio_files", "call_duration", "sticker", "gifs", "files"];
+    let Some(text) = o.get("content").and_then(Value::as_str) else { return 0 };
+    if made.iter().any(|k| o.contains_key(*k)) {
+        return 0;
+    }
+    let t = text.trim();
+    let auto = t.ends_with("sent an attachment.")
+        || t == "Liked a message"
+        || (t.starts_with("Reacted ") && t.ends_with(" to your message"))
+        || ["the group", "the theme", "the nickname", "your nickname", "a video chat", "an audio call", "unsent a message"].iter().any(|p| t.contains(p));
+    if auto {
+        return 0;
+    }
+    t.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count() as u32
+}
 
 fn carried(m: &Value) -> Option<(Extra, u32)> {
     if let Some(secs) = m.get("call_duration").and_then(Value::as_u64) {
@@ -177,6 +198,7 @@ pub struct Parts {
     archived: Vec<(NaiveDateTime, Vec<String>)>,
     /// Long conversations are split over several files with the same title.
     chats: HashMap<String, Vec<Message>>,
+    groups: HashSet<String>,
     seen_in: HashMap<String, u32>,
 }
 
@@ -211,8 +233,12 @@ impl Parts {
         // Two friends can share a display name, but not a folder.
         let folder = path.rsplit_once('/').map_or("", |p| p.0);
         let msgs = root["messages"].as_array().into_iter().flatten();
-        let msgs = msgs.filter_map(|m| Some((when(m)?, filled(m.get("sender_name"))?, carried(m))));
-        self.chats.entry(format!("{folder}\n{title}")).or_default().extend(msgs);
+        let msgs = msgs.filter_map(|m| Some((when(m)?, filled(m.get("sender_name"))?, carried(m), typed_words(m))));
+        let key = format!("{folder}\n{title}");
+        if people.len() > 2 {
+            self.groups.insert(key.clone());
+        }
+        self.chats.entry(key).or_default().extend(msgs);
     }
 
     fn list(&mut self, kind: Kind, list: &[Value]) {
@@ -275,14 +301,15 @@ impl Parts {
         let me = if self.seen_in.contains_key(&self.display) { self.display } else { everywhere.unwrap_or_default() };
         for (key, msgs) in self.chats {
             let with = key.split_once('\n').map_or("", |k| k.1).to_string();
+            let group = self.groups.contains(&key);
             let mut messages = vec![];
-            for (t, from, extra) in msgs {
+            for (t, from, extra, words) in msgs {
                 let mine = if me.is_empty() { from != with } else { from == me };
-                messages.push((t, mine));
+                messages.push((t, mine, words));
                 // A call belongs to everyone on it; the rest only to the sender.
                 d.extras.extend(extra.filter(|e| mine || e.0 == Extra::Call).map(|(e, n)| (t, e, n)));
             }
-            d.chats.push(Chat { with, messages });
+            d.chats.push(Chat { with, group, messages });
         }
         d.name = self.username;
         d
@@ -327,8 +354,22 @@ mod tests {
         assert_eq!(d.searches[0].1, "ramen");
         assert_eq!((d.followers.len(), d.following.len(), d.posts.len(), d.stories.len()), (1, 1, 1, 1));
         assert_eq!((d.chats.len(), d.chats[0].messages.len()), (1, 3));
+        assert!(!d.chats[0].group);
+        assert_eq!(d.chats[0].messages.iter().map(|m| m.2).sum::<u32>(), 1);
         // like + comment like + comment + post + story + 2 sent; views don't count
         assert_eq!(d.activity.len(), 7);
+    }
+
+    #[test]
+    fn counts_only_typed_words() {
+        let n = |v: Value| super::typed_words(&v);
+        assert_eq!(n(json!({"content": "see you at 8 😭"})), 4);
+        assert_eq!(n(json!({"content": "😭"})), 0);
+        assert_eq!(n(json!({"content": "look at this", "share": {"link": "x"}})), 0);
+        assert_eq!(n(json!({"content": "Bo sent an attachment."})), 0);
+        assert_eq!(n(json!({"content": "Reacted 😂 to your message"})), 0);
+        assert_eq!(n(json!({"content": "Liked a message"})), 0);
+        assert_eq!(n(json!({"content": "Bo changed the group name to x"})), 0);
     }
 
     #[test]

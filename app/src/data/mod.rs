@@ -50,8 +50,11 @@ impl Extra {
 
 pub struct Chat {
     pub with: String,
-    /// When each message was sent, and whether the account owner sent it.
-    pub messages: Vec<(NaiveDateTime, bool)>,
+    /// More than two people.
+    pub group: bool,
+    /// When each message was sent, whether the account owner sent it, and how
+    /// many words were typed in it (0 where the parser doesn't count them).
+    pub messages: Vec<(NaiveDateTime, bool, u32)>,
 }
 
 pub struct View {
