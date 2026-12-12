@@ -676,12 +676,12 @@ pub fn cube(assets: &Assets, a: &Texture2D, b: &Texture2D, f: f32) {
     const EYE: f32 = 1.9;
     let turn = f * FRAC_PI_2;
     for (tex, angle, shade) in [(a, -turn, f), (b, FRAC_PI_2 - turn, 1.0 - f)] {
-        if shade >= 0.999 {
+        let (sin, cos) = angle.sin_cos();
+        if shade >= 0.999 || !facing(cos, EYE) {
             continue;
         }
         let light = 1.0 - 0.55 * shade;
         let tint = Color::new(light, light, light, 1.0);
-        let (sin, cos) = angle.sin_cos();
         let n = 40u16;
         let mut vertices = vec![];
         for i in 0..=n {
@@ -699,6 +699,15 @@ pub fn cube(assets: &Assets, a: &Texture2D, b: &Texture2D, f: f32) {
         draw_mesh(&Mesh { vertices, indices, texture: Some(tex.clone()) });
     }
     gl_use_default_material();
+}
+
+/// Whether a cube face turned `cos` away from straight on can be seen from
+/// `eye` widths in front: past that, the eye is behind its plane and it would
+/// be drawn mirrored over the other face.
+fn facing(cos: f32, eye: f32) -> bool {
+    // The face's centre sits half a side out along its normal; the eye sits
+    // eye + 0.5 from the cube's centre.
+    (eye + 0.5) * cos > 0.5
 }
 
 /// Off-screen frames: the main one, and two faces for the cube.
@@ -727,5 +736,19 @@ impl Targets {
 
     pub fn main(&self) -> Option<&Texture2D> {
         self.0[0].as_ref().map(|t| &t.texture)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cube_hides_faces_turned_away() {
+        assert!(facing(1.0, 1.9));
+        assert!(facing(60f32.to_radians().cos(), 1.9));
+        // Nearly edge-on, at the end of a turn: behind the other face.
+        assert!(!facing(85f32.to_radians().cos(), 1.9));
+        assert!(!facing(0.0, 1.9));
     }
 }
