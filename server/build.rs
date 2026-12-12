@@ -38,6 +38,30 @@ fn main() {
     }
     files.sort();
 
+    // Each build's scripts and wasm get their own addresses, so a phone that
+    // kept an older copy can't run it, or mix it with newer files.
+    let version = ["app.wasm", "site.js", "gl.js", "site.css"]
+        .iter()
+        .filter_map(|n| files.iter().find(|f| f.0 == *n))
+        .flat_map(|f| std::fs::read(&f.1).unwrap())
+        .fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let v = format!("{:08x}", version as u32);
+    let pins: [(&str, &[(&str, String)]); 2] = [
+        ("index.html", &[("src=\"gl.js\"", format!("src=\"gl.js?v={v}\"")), ("src=\"site.js\"", format!("src=\"site.js?v={v}\"")), ("href=\"site.css\"", format!("href=\"site.css?v={v}\""))]),
+        ("site.js", &[("load(\"app.wasm\")", format!("load(\"app.wasm?v={v}\")"))]),
+    ];
+    for (name, swaps) in pins {
+        let f = files.iter_mut().find(|f| f.0 == name).unwrap();
+        let mut text = std::fs::read_to_string(&f.1).unwrap();
+        for (from, to) in swaps {
+            assert!(text.contains(from), "{name} no longer has {from}");
+            text = text.replace(from, to);
+        }
+        let pinned = out.join(name);
+        std::fs::write(&pinned, text).unwrap();
+        f.1 = pinned;
+    }
+
     let mut list = String::from("&[\n");
     for (name, path) in files {
         let raw = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));

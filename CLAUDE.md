@@ -67,6 +67,7 @@ Needs `rustup target add wasm32-unknown-unknown` once per machine; already done 
 - In TikTok's export, "Like List" (`ItemFavoriteList`) is likes and "Favorite Videos" (`FavoriteVideoList`) is saves, despite the names. Group chats are keyed only by an id, so they're called "your group chat". LIVE comments are under `WatchLiveMap`, keyed by LIVE id.
 - YouTube's field names match Google's schema reference.
 - YouTube HTML dates are already in the account's time zone and are used as printed. Only English month names are understood.
+- `server/build.rs` adds `?v=<hash>` to `gl.js`, `site.js`, `site.css` (in `index.html`) and `app.wasm` (in `site.js`), so phones can't run an old build; GitHub Pages caches files for 10 minutes. If those references change in `web/`, the build stops and says which one it can't find. After a push, an open tab still needs a reload.
 - GitHub Pages can't send headers, so `web/index.html` repeats the server's CSP as a `<meta>` tag (without `frame-ancestors`). Change both together.
 - `site.js` is a plain script: a top-level `const` named like a browser global (`history`, `open`) hides it.
 - Each new drop replaces that platform's earlier data, so several zips from one export must be selected together.
