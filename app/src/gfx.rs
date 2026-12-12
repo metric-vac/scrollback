@@ -675,25 +675,39 @@ pub fn cube(assets: &Assets, a: &Texture2D, b: &Texture2D, f: f32) {
     // The cube's side is the window's width, seen from this many widths away.
     const EYE: f32 = 1.9;
     let turn = f * FRAC_PI_2;
+    let n = 40u16;
+    // Each visible face as (texture, tint, columns of (x, half height, u)).
+    let mut faces = vec![];
     for (tex, angle, shade) in [(a, -turn, f), (b, FRAC_PI_2 - turn, 1.0 - f)] {
         let (sin, cos) = angle.sin_cos();
         if shade >= 0.999 || !facing(cos, EYE) {
             continue;
         }
         let light = 1.0 - 0.55 * shade;
-        let tint = Color::new(light, light, light, 1.0);
-        let n = 40u16;
+        let columns: Vec<_> = (0..=n)
+            .map(|i| {
+                let u = i as f32 / n as f32;
+                // x across, z toward the viewer, both from the cube's centre.
+                let side = u - 0.5;
+                let (x, z) = (side * cos + 0.5 * sin, 0.5 * cos - side * sin);
+                let k = EYE / (EYE + 0.5 - z);
+                (0.5 + x * k, 0.5 * k, u)
+            })
+            .collect();
+        faces.push((tex, Color::new(light, light, light, 1.0), columns));
+    }
+    // Stretched to the window's width, so the edges never pull in and leave
+    // a gap, as a front face alone would near the end of a turn.
+    let xs = faces.iter().flat_map(|f| f.2.iter().map(|c| c.0));
+    let (lo, hi) = xs.fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    let span = (hi - lo).max(1e-3);
+    for (tex, tint, columns) in faces {
         let mut vertices = vec![];
-        for i in 0..=n {
-            let u = i as f32 / n as f32;
-            // x across, z toward the viewer, both from the cube's centre.
-            let side = u - 0.5;
-            let (x, z) = (side * cos + 0.5 * sin, 0.5 * cos - side * sin);
-            let k = EYE / (EYE + 0.5 - z);
-            let (sx, half) = ((0.5 + x * k) * w, h * 0.5 * k);
+        for (x, half, u) in columns {
+            let sx = (x - lo) / span * w;
             // Render targets are stored bottom row first.
-            vertices.push(Vertex::new(sx, h / 2.0 - half, 0.0, u, 1.0, tint));
-            vertices.push(Vertex::new(sx, h / 2.0 + half, 0.0, u, 0.0, tint));
+            vertices.push(Vertex::new(sx, h / 2.0 - half * h, 0.0, u, 1.0, tint));
+            vertices.push(Vertex::new(sx, h / 2.0 + half * h, 0.0, u, 0.0, tint));
         }
         let indices = (0..n).flat_map(|i| [2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2]).collect();
         draw_mesh(&Mesh { vertices, indices, texture: Some(tex.clone()) });
