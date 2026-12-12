@@ -370,33 +370,83 @@ const SKILLS: [(f32, &str, u8); 38] = [
 /// A random set of [`SKILLS`] (by index) that fit in `h` hours together, two
 /// to four of them, biggest first. Nothing takes more than 60% of the time,
 /// so the set is a mix rather than one huge thing. `seed` picks the mix.
-fn plan(h: f32, seed: u64) -> Option<Vec<usize>> {
-    let mut seed = (seed | 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+/// Things that read well done more than once: "read the whole Harry Potter series 3 times".
+const AGAIN: [&str; 9] = [
+    "hiked the whole Appalachian Trail",
+    "climbed Kilimanjaro",
+    "trekked to Everest Base Camp and back",
+    "walked Scotland's West Highland Way",
+    "cycled the length of Britain",
+    "read all of The Lord of the Rings",
+    "read the whole Harry Potter series",
+    "built the 9,090-piece LEGO Titanic",
+    "made a video game from scratch",
+];
+
+/// Hours that may be left over: the things should fill the rest.
+const SPARE: (f32, f32) = (5.0, 15.0);
+
+/// "read it" or "read it 3 times".
+fn times(i: usize, n: u32) -> String {
+    match n {
+        1 => SKILLS[i].1.to_string(),
+        2 => format!("{} twice", SKILLS[i].1),
+        n => format!("{} {n} times", SKILLS[i].1),
+    }
+}
+
+/// Two to four things, each with how many times, that fill `h` hours with
+/// 5 to 15 to spare, biggest first. A new mix for each seed.
+fn plan(h: f32, seed: u64) -> Option<Vec<(usize, u32)>> {
+    let mut seed = seed.wrapping_mul(2).wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let mut next = move || {
         seed ^= seed << 13;
         seed ^= seed >> 7;
         seed ^= seed << 17;
         seed
     };
-    // A few tries, in case one shuffle leaves only a single thing.
-    for _ in 0..20 {
-        let mut order: Vec<usize> = (0..SKILLS.len()).filter(|&i| SKILLS[i].0 <= h * 0.6).collect();
+    let again = |i: usize| AGAIN.contains(&SKILLS[i].1);
+    // Repeats are for filling up, not the point: three at most, unless the
+    // hours are so many that nothing else could fill them.
+    let most = (h / 1000.0).ceil().max(3.0) as u32;
+    let fits = |left: f32| (SPARE.0..=SPARE.1).contains(&left);
+    for attempt in 0..600 {
+        let mut order: Vec<usize> = (0..SKILLS.len()).collect();
         for i in (1..order.len()).rev() {
             order.swap(i, (next() % (i as u64 + 1)) as usize);
         }
-        // Bigger things first, in shuffled order, so the hours get used up.
+        // Bigger things first, in shuffled order, so a few of them use up the hours.
         order.sort_by_key(|&i| SKILLS[i].0 < h * 0.1);
-        let (mut left, mut groups, mut set) = (h, vec![], vec![]);
-        for i in order {
-            let (need, _, g) = SKILLS[i];
-            if need <= left && !groups.contains(&g) && set.len() < 4 {
-                left -= need;
-                groups.push(g);
-                set.push(i);
+        // Three or four things where they fit; two only if nothing else will.
+        let want = if attempt < 400 { 3 + (next() % 2) as usize } else { 2 };
+        let (mut left, mut set): (f32, Vec<(usize, u32)>) = (h, vec![]);
+        let used = |set: &[(usize, u32)], i: usize| set.iter().any(|&(j, _)| SKILLS[j].2 == SKILLS[i].2);
+        // All but the last, leaving room to finish.
+        for &i in &order {
+            if set.len() + 1 == want {
+                break;
             }
+            let need = SKILLS[i].0;
+            if used(&set, i) || need > h * 0.6 || need > left - 2.0 * SPARE.0 {
+                continue;
+            }
+            let n = if again(i) && h > need * 6.0 { 1 + (next() % most as u64) as u32 } else { 1 };
+            let n = n.min(((left - 2.0 * SPARE.0) / need) as u32).max(1);
+            left -= need * n as f32;
+            set.push((i, n));
         }
-        set.sort_by(|a, b| SKILLS[*b].0.total_cmp(&SKILLS[*a].0));
-        if set.len() >= 2 {
+        if set.len() + 1 != want {
+            continue;
+        }
+        // The last one fills the rest.
+        let last = order.iter().find_map(|&i| {
+            let need = SKILLS[i].0;
+            let n = if again(i) { ((left - SPARE.0) / need).floor() as u32 } else { 1 };
+            (!used(&set, i) && (1..=most).contains(&n) && fits(left - need * n as f32)).then_some((i, n))
+        });
+        if let Some(l) = last {
+            set.push(l);
+            set.sort_by(|a, b| (SKILLS[b.0].0 * b.1 as f32).total_cmp(&(SKILLS[a.0].0 * a.1 as f32)));
             return Some(set);
         }
     }
@@ -602,7 +652,7 @@ impl Page {
             Time => format!("That took about {} hours.", hours_text(s.est_hours())),
             Instead => {
                 let set = plan(s.est_hours(), self.seed).unwrap_or_default();
-                format!("In that time you could have {}.", set.iter().map(|&i| SKILLS[i].1).collect::<Vec<_>>().join("; "))
+                format!("In that time you could have {}.", set.iter().map(|&(i, n)| times(i, n)).collect::<Vec<_>>().join("; "))
             }
             Firsts => s.firsts.iter().map(|m| format!("{}: {}.", m.title, date(m.at.date()))).collect::<Vec<_>>().join(" "),
             Clock => format!("Your busiest hour is {}.", hour_name(s.peak_hour())),
@@ -976,8 +1026,9 @@ impl Page {
 
         let mark = accent(c.platform);
         let mut y = 190.0;
-        for (n, &i) in set.iter().enumerate() {
-            let (need, what, _) = SKILLS[i];
+        for (n, &(i, count)) in set.iter().enumerate() {
+            let need = SKILLS[i].0;
+            let what = times(i, count);
             let a = age - 0.4 - n as f32 * 0.35;
             let k = pop(prog(a, 0.0, 0.5));
             c.circle(L + 14.0, y - 6.0, 15.0 * k, mark);
@@ -989,8 +1040,9 @@ impl Page {
                     c.stroke(q, q.lerp(r, tick * 2.0 - 1.0), 3.5, WHITE);
                 }
             }
-            let end = c.para(what, L + 42.0, y, 19.0, Bold, Left, W - 2.0 * L - 42.0, t.ink, a);
-            c.para(&format!("about {} hours", commas(need as u64)), L + 42.0, end - 3.0, 14.0, Bold, Left, 280.0, fade(t.ink, 0.6), a - 0.1);
+            let end = c.para(&what, L + 42.0, y, 19.0, Bold, Left, W - 2.0 * L - 42.0, t.ink, a);
+            let hours = if count == 1 { format!("about {} hours", commas(need as u64)) } else { format!("about {} hours, {} each", commas((need * count as f32) as u64), commas(need as u64)) };
+            c.para(&hours, L + 42.0, end - 3.0, 14.0, Bold, Left, 280.0, fade(t.ink, 0.6), a - 0.1);
             y = end + 34.0;
         }
 
@@ -999,15 +1051,14 @@ impl Page {
         let (bw, by) = (W - 2.0 * L, (y - 8.0).min(510.0));
         c.rrect(L, by, bw, 14.0, 7.0, fade(t.ink, 0.12));
         let mut x = L;
-        for (n, &i) in set.iter().enumerate() {
+        for (n, &(i, count)) in set.iter().enumerate() {
             let k = smooth(prog(age - 0.4 - n as f32 * 0.35, 0.1, 0.5));
-            let w = bw * (SKILLS[i].0 / h).min(1.0) * k;
+            let w = bw * (SKILLS[i].0 * count as f32 / h).min(1.0) * k;
             c.rrect(x, by, w, 14.0, 7.0, fade(mark, 1.0 - n as f32 * 0.2));
             x += w;
         }
-        let used: f32 = set.iter().map(|&i| SKILLS[i].0).sum();
-        let spare = h - used;
-        let rest = if spare >= 1.5 { format!("and still had {} hours left over.", hours_text(spare)) } else { "with hardly an hour to spare.".into() };
+        let used: f32 = set.iter().map(|&(i, n)| SKILLS[i].0 * n as f32).sum();
+        let rest = format!("and still had {} hours left over.", hours_text(h - used));
         let a = age - 0.6 - set.len() as f32 * 0.35;
         c.para(&rest, L, by + 36.0, 18.0, Bold, Left, bw, t.ink, a);
         None
@@ -2250,12 +2301,14 @@ mod tests {
     fn plans_fit_the_hours_and_mix_things_up() {
         assert!(plan(8.0, 0).is_none());
         let mut seen = std::collections::HashSet::new();
-        for h in [20.0, 40.0, 527.0, 1380.0, 9000.0] {
+        for h in [16.0, 20.0, 33.0, 40.0, 97.0, 527.0, 540.0, 1380.0, 9000.0, 40_000.0] {
             for seed in 0..50 {
                 let set = plan(h, seed).unwrap_or_else(|| panic!("{h} {seed}"));
                 assert!((2..=4).contains(&set.len()));
-                assert!(set.iter().map(|&i| SKILLS[i].0).sum::<f32>() <= h);
-                let mut g: Vec<_> = set.iter().map(|&i| SKILLS[i].2).collect();
+                let left = h - set.iter().map(|&(i, n)| SKILLS[i].0 * n as f32).sum::<f32>();
+                assert!((SPARE.0..=SPARE.1).contains(&left), "{h} {seed} {left}");
+                assert!(set.iter().all(|&(i, n)| n == 1 || AGAIN.contains(&SKILLS[i].1)));
+                let mut g: Vec<_> = set.iter().map(|&(i, _)| SKILLS[i].2).collect();
                 g.sort();
                 g.dedup();
                 assert_eq!(g.len(), set.len());
