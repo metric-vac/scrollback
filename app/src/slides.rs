@@ -55,7 +55,7 @@ pub enum Act {
     Hearts(Vec2),
     /// Pull the colours apart for a moment.
     Kick,
-    Save,
+    Share,
     Replay,
 }
 
@@ -1822,7 +1822,7 @@ impl Page {
         }
         let mut act = None;
         let k = prog(age, 1.2, 0.4);
-        for (i, name) in ["Save image", "Watch again"].iter().enumerate() {
+        for (i, name) in ["Share image", "Watch again"].iter().enumerate() {
             let bw = (w - 10.0) / 2.0;
             let r = Rect::new(L + i as f32 * (bw + 10.0), 586.0, bw, 50.0);
             let hot = ptr.over && r.contains(ptr.p);
@@ -1833,7 +1833,7 @@ impl Page {
             c.rrect(r.x, r.y, r.w, r.h, 10.0, fade(if hot { mix(fill, WHITE, 0.18) } else { fill }, k));
             c.text(name, r.x + r.w / 2.0, r.y + 31.0, 18.0, Bold, Center, fade(ink, k));
             if hot && ptr.tap {
-                act = Some(if i == 0 { Act::Save } else { Act::Replay });
+                act = Some(if i == 0 { Act::Share } else { Act::Replay });
             }
         }
         act

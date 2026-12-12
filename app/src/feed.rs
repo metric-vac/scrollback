@@ -51,6 +51,8 @@ pub enum Out {
     Period(Period),
     /// Save the current page as an image.
     Save,
+    /// Hand the current page to the system share sheet, or save it where there's none.
+    Share,
 }
 
 pub struct Feed {
@@ -93,6 +95,7 @@ enum Flash {
 enum Button {
     Like,
     Save,
+    Share,
     Play,
     Next,
 }
@@ -328,7 +331,7 @@ impl Feed {
             Some(Act::Hearts(p)) => self.burst(p + vec2(0.0, extra), 7),
             Some(Act::Kick) if !self.calm => self.kick = 1.0,
             Some(Act::Kick) | None => {}
-            Some(Act::Save) => out = Some(Out::Save),
+            Some(Act::Share) => out = Some(Out::Share),
             Some(Act::Replay) => self.seek(0),
         }
 
@@ -517,6 +520,7 @@ impl Feed {
                 Some(b) => {
                     match b {
                         Button::Save => *out = Some(Out::Save),
+                        Button::Share => *out = Some(Out::Share),
                         Button::Like => self.toggle_like(st),
                         Button::Play => self.toggle_play(vec2(W / 2.0, st.h / 2.0)),
                         Button::Next => self.go(1),
@@ -647,8 +651,9 @@ impl Feed {
 }
 
 const RAIL_X: f32 = 361.0;
-const LIKE_UP: f32 = 168.0;
-const SAVE_UP: f32 = 102.0;
+const LIKE_UP: f32 = 178.0;
+const SAVE_UP: f32 = 118.0;
+const SHARE_UP: f32 = 58.0;
 const SCRUB: (f32, f32) = (24.0, W - 24.0);
 
 fn has_rail(s: Slide) -> bool {
@@ -658,6 +663,24 @@ fn has_rail(s: Slide) -> bool {
 fn pause_icon(c: &Canvas, x: f32, y: f32, r: f32, ink: Color) {
     c.rrect(x - r * 0.8, y - r, r * 0.55, r * 2.0, r * 0.12, ink);
     c.rrect(x + r * 0.25, y - r, r * 0.55, r * 2.0, r * 0.12, ink);
+}
+
+/// An arrow leaving to the right, as TikTok and YouTube draw sharing.
+fn share_icon(c: &Canvas, x: f32, y: f32, k: f32, ink: Color) {
+    let v = |a: f32, b: f32| vec2(x + a * k, y + b * k);
+    c.stroke(v(-11.0, 10.0), v(-6.0, -1.0), 4.0 * k, ink);
+    c.stroke(v(-6.0, -1.0), v(10.0, -1.0), 4.0 * k, ink);
+    c.stroke(v(3.0, -9.0), v(11.0, -1.0), 4.0 * k, ink);
+    c.stroke(v(3.0, 7.0), v(11.0, -1.0), 4.0 * k, ink);
+}
+
+/// Instagram's paper plane.
+fn plane_icon(c: &Canvas, x: f32, y: f32, k: f32, ink: Color) {
+    let v = |a: f32, b: f32| vec2(x + a * k, y + b * k);
+    let (tail, tip, foot, fold) = (v(-12.0, -9.0), v(12.0, -11.0), v(2.0, 12.0), v(-3.0, -2.0));
+    for (a, b) in [(tail, tip), (tip, foot), (foot, fold), (fold, tail), (fold, tip)] {
+        c.stroke(a, b, 2.6 * k, ink);
+    }
 }
 
 fn save_icon(c: &Canvas, x: f32, y: f32, k: f32, ink: Color) {
@@ -679,12 +702,14 @@ impl Feed {
             Platform::TikTok if rail => {
                 v.push((Button::Like, vec2(RAIL_X, h - LIKE_UP)));
                 v.push((Button::Save, vec2(RAIL_X, h - SAVE_UP)));
+                v.push((Button::Share, vec2(RAIL_X, h - SHARE_UP)));
             }
             Platform::TikTok => {}
             Platform::Instagram => {
                 v.push((Button::Play, vec2(W - 64.0, 40.0)));
                 if rail {
-                    v.push((Button::Like, vec2(W - 72.0, h - 36.0)));
+                    v.push((Button::Like, vec2(W - 110.0, h - 36.0)));
+                    v.push((Button::Share, vec2(W - 70.0, h - 36.0)));
                     v.push((Button::Save, vec2(W - 30.0, h - 36.0)));
                 }
             }
@@ -693,6 +718,7 @@ impl Feed {
                 v.push((Button::Play, vec2(a + 10.0, h - 21.0)));
                 v.push((Button::Next, vec2(a + 46.0, h - 21.0)));
                 if rail {
+                    v.push((Button::Share, vec2(b - 92.0, h - 21.0)));
                     v.push((Button::Like, vec2(b - 52.0, h - 21.0)));
                     v.push((Button::Save, vec2(b - 12.0, h - 21.0)));
                 }
@@ -739,10 +765,13 @@ impl Feed {
                 if page.liked && t.bg == RED {
                     c.heart(RAIL_X, y, 10.0, 0.0, fade(RED, k));
                 }
-                c.text(if page.liked { "Liked" } else { "Like" }, RAIL_X, y + 31.0, 12.0, Bold, Center, ink);
+                c.text(if page.liked { "Liked" } else { "Like" }, RAIL_X, y + 29.0, 12.0, Bold, Center, ink);
                 let y = c.h - SAVE_UP;
                 save_icon(c, RAIL_X, y, 1.0, ink);
-                c.text("Save", RAIL_X, y + 31.0, 12.0, Bold, Center, ink);
+                c.text("Save", RAIL_X, y + 29.0, 12.0, Bold, Center, ink);
+                let y = c.h - SHARE_UP;
+                share_icon(c, RAIL_X, y, 1.0, ink);
+                c.text("Share", RAIL_X, y + 29.0, 12.0, Bold, Center, ink);
                 let lines = c.wrap(&note, 14.0, Text, 296.0);
                 let top = c.h - 34.0 - (lines.len() as f32 - 1.0) * 18.0;
                 for (i, l) in lines.iter().enumerate() {
@@ -755,18 +784,19 @@ impl Feed {
             }
             // The note goes where "Send message" would be.
             Platform::Instagram => {
-                let lines = c.wrap(&note, 13.0, Text, 236.0);
+                let lines = c.wrap(&note, 13.0, Text, 196.0);
                 let h = 44.0f32.max(16.0 + lines.len() as f32 * 17.0);
                 let y = c.h - 58.0 - (h - 44.0);
                 let glass = if t.ink == BLACK { hex(0xFFFFFF) } else { BLACK };
-                c.rrect(14.0, y, 272.0, h, 22.0, fade(t.ink, 0.55 * k));
-                c.rrect(15.3, y + 1.3, 269.4, h - 2.6, 20.7, fade(mix(t.b, glass, 0.82), k));
+                c.rrect(14.0, y, 232.0, h, 22.0, fade(t.ink, 0.55 * k));
+                c.rrect(15.3, y + 1.3, 229.4, h - 2.6, 20.7, fade(mix(t.b, glass, 0.82), k));
                 for (i, l) in lines.iter().enumerate() {
                     let y = y + h / 2.0 + 4.6 + (i as f32 - (lines.len() as f32 - 1.0) / 2.0) * 17.0;
                     c.text(l, 32.0, y, 13.0, Text, Left, ink);
                 }
                 let y = c.h - 36.0;
-                c.heart(W - 72.0, y, 14.0, 0.0, if page.liked { hex(0xFF2F55) } else { ink });
+                c.heart(W - 110.0, y, 14.0, 0.0, if page.liked { hex(0xFF2F55) } else { ink });
+                plane_icon(c, W - 70.0, y, 0.95, ink);
                 save_icon(c, W - 30.0, y, 0.9, ink);
             }
             Platform::YouTube => {
@@ -855,6 +885,7 @@ impl Feed {
                 }
                 Button::Like => c.thumb(p.x, p.y - 1.0, 10.5, if page.liked { if ink_at(p.x).bg == YT_RED { BLACK } else { YT_RED } } else { ink }),
                 Button::Save => save_icon(c, p.x, p.y - 1.0, 0.72, ink),
+                Button::Share => share_icon(c, p.x, p.y, 0.8, ink),
             }
         }
         let total: f32 = (0..n).map(|i| self.length(i)).sum();

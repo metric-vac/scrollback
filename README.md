@@ -19,7 +19,7 @@ cargo run --release                        # http://localhost:8080
 | Instagram | stories on a turning cube | tap right or left; hold to pause |
 | YouTube | a player with chapters and a red playhead | tap to pause; double-tap a side to skip; drag the bar |
 
-Everywhere: arrow keys move, `Space` plays or pauses (next page on TikTok), `L` likes, `S` saves the slide as a PNG, `Esc` leaves. Most pages can also be played with: spin the clock, throw the search bubbles, guess your busiest day.
+Everywhere: arrow keys move, `Space` plays or pauses (next page on TikTok), `L` likes, `S` saves the slide as a PNG, `Esc` leaves. The share button (an arrow, or Instagram's paper plane) and "Share image" on the last card open the phone's share sheet with the slide as a PNG; where the browser can't share files, the image is saved instead. Most pages can also be played with: spin the clock, throw the search bubbles, guess your busiest day.
 
 ## Which files it reads
 

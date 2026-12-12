@@ -19,6 +19,7 @@ const app = new Promise((resolve) => { ready = resolve; });
 let reply = null;
 let started = null;
 let imageName = "scrollback.png";
+let shareNext = false;
 
 const bytesAt = (ptr, len) => new Uint8Array(wasm_memory.buffer, ptr, len);
 
@@ -37,7 +38,7 @@ function onEvent(e) {
   if (e.type === "loaded") reply = e.found;
   if (e.type === "started") started?.();
   if (e.type === "pictures") sendPictures(e.want);
-  if (e.type === "image") imageName = e.name;
+  if (e.type === "image") { imageName = e.name; shareNext = e.share; }
   if (e.type === "slide") {
     $("#live").textContent = e.text;
     $('meta[name="theme-color"]').content = e.bg;
@@ -60,9 +61,30 @@ async function saveImage(pixels, w, h) {
   const canvas = Object.assign(document.createElement("canvas"), { width: w, height: h });
   canvas.getContext("2d").putImageData(new ImageData(pixels, w, h), 0, 0);
   const blob = await new Promise((done) => canvas.toBlob(done, "image/png"));
+  const share = shareNext;
+  shareNext = false;
+  if (share) {
+    const file = new File([blob], imageName, { type: "image/png" });
+    if (navigator.canShare?.({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file] });
+        return;
+      } catch (e) {
+        // Closing the share sheet isn't a failure.
+        if (e.name === "AbortError") return;
+      }
+    }
+    note("Sharing isn't available here, so it's saved to your downloads");
+  }
   const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: imageName });
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
+/** A short note over the show. */
+async function note(text) {
+  const rust = await app;
+  rust.sb_toast(...give(rust, new TextEncoder().encode(text)));
 }
 
 /* ---- your own pictures --------------------------------------------------- */

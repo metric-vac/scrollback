@@ -37,6 +37,8 @@ struct State {
     sets: [Option<Dataset>; 3],
     command: Option<Command>,
     calm: bool,
+    /// A note from the page to show over the show.
+    toast: Option<String>,
     /// Decoded pictures waiting to become textures: path, width, height, pixels.
     photos: VecDeque<(String, u16, u16, Box<[u8]>)>,
 }
@@ -96,6 +98,16 @@ extern "C" fn sb_play(platform: usize, calm: bool) {
         s.calm = calm;
         s.command = Platform::ALL.get(platform).map(|p| Command::Play(*p));
     });
+}
+
+/// Shows a short note, such as how a share went.
+///
+/// # Safety
+/// The buffer must come from `sb_alloc`; it's freed here.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sb_toast(ptr: *mut u8, len: usize) {
+    let text = String::from_utf8_lossy(&unsafe { take(ptr, len) }).into_owned();
+    STATE.with_borrow_mut(|s| s.toast = Some(text));
 }
 
 #[unsafe(no_mangle)]
@@ -177,6 +189,9 @@ pub async fn run() {
             next_frame().await;
             continue;
         };
+        if let Some(t) = STATE.with_borrow_mut(|s| s.toast.take()) {
+            f.toast(t);
+        }
         // One upload a frame keeps the motion smooth.
         if let Some((path, w, h, rgba)) = STATE.with_borrow_mut(|s| s.photos.pop_front()) {
             assets.add_photo(path, w, h, &rgba);
@@ -204,13 +219,16 @@ pub async fn run() {
                     f.warm(&assets, &mut targets);
                 }
             }
-            Some(Out::Save) => {
+            Some(o @ (Out::Save | Out::Share)) => {
+                let share = matches!(o, Out::Share);
                 let name = file_name(f);
                 let img = snapshot(&assets, &mut targets, f).await;
-                event(json!({"type": "image", "name": name}));
+                event(json!({"type": "image", "name": name, "share": share}));
                 // SAFETY: the page copies the pixels before returning.
                 unsafe { sb_image(img.bytes.as_ptr(), img.bytes.len(), img.width as u32, img.height as u32) };
-                f.toast("Saved to your downloads");
+                if !share {
+                    f.toast("Saved to your downloads");
+                }
             }
             None => {}
         }

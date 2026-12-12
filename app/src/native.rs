@@ -109,7 +109,7 @@ async fn run(args: Args) {
     loop {
         match feed.frame(&assets, &mut targets, read_input(), get_frame_time().min(0.05), false) {
             Some(Out::Period(p)) => feed = Feed::new(Stats::new(d, p), years.clone(), args.calm),
-            Some(Out::Save) => {
+            Some(Out::Save | Out::Share) => {
                 let path = PathBuf::from(file_name(&feed));
                 save(snapshot(&assets, &mut targets, &mut feed).await, &path);
                 feed.toast(format!("Saved {}", path.display()));
