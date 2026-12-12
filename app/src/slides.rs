@@ -244,7 +244,7 @@ fn under(number: &str, size: f32) -> f32 {
 
 /// Things the hours could have gone on instead: typical hours, what it is, and
 /// a group so one set doesn't, say, learn two languages or two kinds of first aid.
-const SKILLS: [(f32, &str, u8); 18] = [
+const SKILLS: [(f32, &str, u8); 38] = [
     // The US Foreign Service Institute's class hours to professional proficiency.
     (2200.0, "learned Korean well enough to work in it", 0),
     (600.0, "learned Italian well enough to work in it", 0),
@@ -280,6 +280,44 @@ const SKILLS: [(f32, &str, u8); 18] = [
     (10.0, "learned to solve a Rubik's cube", 13),
     // A logged attempt took about 6 hours to reach 100 catches.
     (6.0, "learned to juggle three balls", 11),
+    // More of the Foreign Service Institute's class hours.
+    (750.0, "learned French well enough to work in it", 0),
+    (900.0, "learned German well enough to work in it", 0),
+    (1100.0, "learned Russian well enough to work in it", 0),
+    // The NHS plan: 27 runs over 9 weeks, about half an hour each.
+    (14.0, "gone from the couch to running 5K", 14),
+    // First-marathon plans run 16 to 18 weeks at about 5 hours a week.
+    (90.0, "trained for your first marathon", 14),
+    // Usually 7 days on the Machame route, 4 to 8 hours of hiking a day.
+    (40.0, "climbed Kilimanjaro", 1),
+    // About 12 days and 62 hours of trekking, there and back.
+    (62.0, "trekked to Everest Base Camp and back", 1),
+    // 96 miles at about 2.5 miles an hour.
+    (40.0, "walked Scotland's West Highland Way", 1),
+    // Land's End to John o' Groats: about 1,000 miles at 12 miles an hour.
+    (85.0, "cycled the length of Britain", 15),
+    // WSET's Level 2 Award in Wines: 28 hours of total study.
+    (28.0, "earned a WSET Level 2 wine qualification", 16),
+    // The FAA's minimum is 40 flight hours; it gives about 75 as the average.
+    (75.0, "earned a private pilot's licence", 17),
+    // The widely quoted UK average: 45 hours of lessons and 22 of practice.
+    (67.0, "learned to drive", 18),
+    // About 1,084,000 words at 250 a minute.
+    (72.0, "read the whole Harry Potter series", 12),
+    // Build reports for set 10294 cluster around 20 to 25 hours.
+    (22.0, "built the 9,090-piece LEGO Titanic", 19),
+    // About 6 months at 10 hours a week, by Coursera's estimate; 180 to 240 in all.
+    (200.0, "earned Google's Data Analytics certificate", 5),
+    // DeepLearning.AI lists about 94 hours of content.
+    (94.0, "finished Stanford's Machine Learning Specialization", 5),
+    // Knitting guides give an eager beginner about 80 hours for an adult jumper.
+    (80.0, "knitted your first sweater", 20),
+    // Most guides give 20 to 30 hours of study for the US Technician exam.
+    (25.0, "earned a ham radio licence", 21),
+    // The Red Cross's Adult First Aid/CPR/AED class is about 5 hours.
+    (5.0, "learned first aid and CPR", 3),
+    // JustinGuitar's first grade takes learners 3 to 5 months; at 20 minutes a day, about 40 hours.
+    (40.0, "worked through a beginner guitar course", 22),
 ];
 
 /// A random set of [`SKILLS`] (by index) that fit in `h` hours together, two
