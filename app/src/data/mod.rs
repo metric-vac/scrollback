@@ -80,6 +80,10 @@ pub struct Dataset {
     /// Instagram every like, comment, message sent, post and story.
     pub activity: Vec<NaiveDateTime>,
     pub watches: Vec<NaiveDateTime>,
+    /// YouTube: each watch's video id, where the link gives one.
+    pub played: Vec<(NaiveDateTime, String)>,
+    /// YouTube's Watch later playlist: when each video was added, and its id.
+    pub watch_later: Vec<(NaiveDateTime, String)>,
     /// Watches whose title and channel are known.
     pub views: Vec<View>,
     pub songs: Vec<View>,
@@ -107,6 +111,8 @@ impl Dataset {
             name: String::new(),
             activity: vec![],
             watches: vec![],
+            played: vec![],
+            watch_later: vec![],
             views: vec![],
             songs: vec![],
             likes: vec![],
@@ -126,6 +132,8 @@ impl Dataset {
     /// Sorts everything and works out `activity`. Call once all files are in.
     fn finish(mut self) -> Option<Dataset> {
         self.watches.sort();
+        self.played.sort();
+        self.watch_later.sort();
         self.views.sort_by_key(|v| v.at);
         self.songs.sort_by_key(|v| v.at);
         self.likes.sort();
@@ -181,7 +189,7 @@ impl Loader {
             return self.add_youtube(|d| youtube::read_html(&String::from_utf8_lossy(bytes), d));
         }
         if path.to_lowercase().ends_with(".csv") {
-            return self.add_youtube(|d| takeout_csv::read(&String::from_utf8_lossy(bytes), d));
+            return self.add_youtube(|d| takeout_csv::read(path, &String::from_utf8_lossy(bytes), d));
         }
         let root: Value = serde_json::from_slice(bytes).map_err(|_| Reject::NotJson)?;
         self.add_value(path, &root)

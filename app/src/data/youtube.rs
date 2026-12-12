@@ -157,9 +157,18 @@ fn add(r: Record, d: &mut Dataset) {
         return;
     }
     d.watches.push(at);
+    if let Some(id) = video_id(&url) {
+        d.played.push((at, id));
+    }
     if named {
         d.views.push(view);
     }
+}
+
+/// The id in a `watch?v=` link.
+fn video_id(url: &str) -> Option<String> {
+    let id = url.split_once("v=")?.1.split('&').next()?;
+    (!id.is_empty()).then(|| id.to_string())
 }
 
 /// Decodes a URL query value.

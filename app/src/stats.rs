@@ -173,6 +173,11 @@ pub struct Stats {
     /// conversations the other person began, and how many there were.
     pub starters: Vec<(String, u32, u32)>,
     pub replies: Option<Replies>,
+    pub biggest: Option<BigDay>,
+    /// Every day with activity, in order.
+    pub days: Vec<NaiveDate>,
+    pub break_: Option<Break>,
+    pub graveyard: Option<Graveyard>,
     pub shares: usize,
     pub posts: usize,
     pub post_likes: u64,
@@ -187,6 +192,71 @@ pub struct Stats {
     /// well before it: TikTok only keeps the last few months of watching.
     pub watch_from: Option<NaiveDate>,
     pub kind: Kind,
+}
+
+/// The day with the most activity.
+pub struct BigDay {
+    pub date: NaiveDate,
+    pub count: u32,
+    /// Activity by hour of that day.
+    pub hours: [u32; 24],
+    pub first: NaiveDateTime,
+    pub last: NaiveDateTime,
+    /// Estimated watching that day, where watching is recorded.
+    pub seconds: i64,
+}
+
+/// The longest run of days with no activity, between two days with some.
+pub struct Break {
+    /// The last active day before it and the day it ended.
+    pub from: NaiveDate,
+    pub back: NaiveDate,
+    /// Activity on the day it ended.
+    pub back_count: u32,
+}
+
+impl Break {
+    pub fn days(&self) -> i64 {
+        (self.back - self.from).num_days() - 1
+    }
+}
+
+/// YouTube's Watch later, for videos added in the period.
+pub struct Graveyard {
+    pub saved: usize,
+    /// Played at some point after being added.
+    pub watched: usize,
+    /// When the longest-waiting unwatched video was added.
+    pub oldest: Option<NaiveDate>,
+}
+
+fn biggest(activity: &[NaiveDateTime], daily: &BTreeMap<NaiveDate, u32>, d: &Dataset) -> Option<BigDay> {
+    // The latest of any tie.
+    let (&date, &count) = daily.iter().max_by_key(|(day, n)| (**n, **day))?;
+    let that: Vec<_> = activity.iter().copied().filter(|t| t.date() == date).collect();
+    let mut hours = [0; 24];
+    that.iter().for_each(|t| hours[t.hour() as usize] += 1);
+    let watches: Vec<_> = d.watches.iter().copied().filter(|t| t.date() == date).collect();
+    Some(BigDay { date, count, hours, first: *that.first()?, last: *that.last()?, seconds: sittings(&watches, &Pace::of(d.platform)).0 })
+}
+
+fn longest_break(daily: &BTreeMap<NaiveDate, u32>) -> Option<Break> {
+    let days: Vec<_> = daily.iter().collect();
+    let (a, b) = days.windows(2).map(|w| (w[0], w[1])).max_by_key(|(a, b)| ((*b.0 - *a.0).num_days(), *b.0))?;
+    let br = Break { from: *a.0, back: *b.0, back_count: *b.1 };
+    (br.days() >= 2).then_some(br)
+}
+
+fn graveyard(d: &Dataset, period: Period) -> Option<Graveyard> {
+    let mut plays: HashMap<&str, Vec<NaiveDateTime>> = HashMap::new();
+    for (t, id) in &d.played {
+        plays.entry(id).or_default().push(*t);
+    }
+    let added: Vec<_> = d.watch_later.iter().filter(|w| period.has(&w.0)).collect();
+    let seen = |w: &(NaiveDateTime, String)| plays.get(w.1.as_str()).is_some_and(|p| p.iter().any(|t| *t >= w.0));
+    let watched = added.iter().filter(|w| seen(w)).count();
+    let oldest = added.iter().find(|w| !seen(w)).map(|w| w.0.date());
+    (added.len() >= 5).then_some(Graveyard { saved: added.len(), watched, oldest })
 }
 
 /// A new conversation starts after this long without a message. Seconds.
@@ -375,6 +445,10 @@ impl Stats {
             received,
             top_chats: chats,
             words: typed,
+            biggest: biggest(&activity, &daily, d),
+            days: daily.keys().copied().collect(),
+            break_: longest_break(&daily),
+            graveyard: graveyard(d, period),
             starters,
             replies,
             shares: count(&d.shares),

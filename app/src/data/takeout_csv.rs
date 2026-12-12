@@ -6,8 +6,10 @@ use crate::clock;
 use chrono::DateTime;
 use serde_json::Value;
 
-/// Returns false if it isn't one of the files used.
-pub fn read(text: &str, d: &mut Dataset) -> bool {
+/// Returns false if it isn't one of the files used. `path` tells the Watch
+/// later playlist from the others; only the English name is known.
+pub fn read(path: &str, text: &str, d: &mut Dataset) -> bool {
+    let later = path.rsplit('/').next().unwrap_or(path).to_lowercase().starts_with("watch later");
     let mut rows = rows(text).into_iter();
     let Some(head) = rows.next() else { return false };
     let col = |name: &str| head.iter().position(|h| h == name);
@@ -17,6 +19,7 @@ pub fn read(text: &str, d: &mut Dataset) -> bool {
         .find_map(|(i, name)| Some((i, col(name)?)));
     let Some((kind, time)) = found else { return false };
     let body = col("Comment text");
+    let id = col("Video ID");
     for row in rows {
         let at = row.get(time).and_then(|t| DateTime::parse_from_rfc3339(t).ok()).and_then(|t| clock::local(t.timestamp()));
         let Some(at) = at else { continue };
@@ -24,6 +27,11 @@ pub fn read(text: &str, d: &mut Dataset) -> bool {
             0 => d.comments.push((at, body.and_then(|b| row.get(b)).map(|s| said(s)).unwrap_or_default())),
             1 => d.extras.push((at, Extra::LiveChat, 1)),
             2 => d.posts.push((at, 0)),
+            _ if later => {
+                if let Some(v) = id.and_then(|i| row.get(i)).map(|v| v.trim()).filter(|v| !v.is_empty()) {
+                    d.watch_later.push((at, v.to_string()));
+                }
+            }
             _ => d.extras.push((at, Extra::Saved, 1)),
         }
     }
@@ -77,6 +85,7 @@ mod tests {
             ("live chats.csv", "Live chat ID,Live chat create timestamp,Live chat text\na,2026-01-02T10:00:00+00:00,x\n"),
             ("videos.csv", "Video ID,Privacy,Video create timestamp\na,Private,2026-01-02T10:00:00+00:00\n"),
             ("Faves.csv", "Video ID,Playlist video creation timestamp\na,2026-01-02T10:00:00+00:00\nb,2026-01-03T10:00:00+00:00"),
+            ("Takeout/playlists/Watch later videos.csv", "Video ID,Playlist video creation timestamp\nzz,2026-01-02T10:00:00+00:00\n"),
         ];
         for (p, text) in files {
             assert_eq!(l.add(p, text.as_bytes()), Ok(Platform::YouTube), "{p}");
@@ -85,5 +94,6 @@ mod tests {
         let d = l.finish().remove(0);
         assert_eq!((d.comments.len(), d.posts.len(), d.extras.len()), (1, 1, 3));
         assert_eq!(d.comments[0].1, " so, good");
+        assert_eq!(d.watch_later.iter().map(|w| w.1.as_str()).collect::<Vec<_>>(), ["zz"]);
     }
 }

@@ -32,10 +32,13 @@ pub enum Slide {
     Clock,
     Weekday,
     Calendar,
+    BigDay,
+    Break,
     Binge,
     Likes,
     Creators,
     Rewatch,
+    Graveyard,
     Songs,
     Searches,
     Comments,
@@ -106,8 +109,11 @@ pub fn build(s: &Stats) -> Vec<Page> {
         (Clock, s.total > 0),
         (Weekday, s.total >= 20),
         (Calendar, s.total > 0),
+        (BigDay, s.biggest.as_ref().is_some_and(|b| b.count >= 10) && s.active_days >= 7),
+        (Break, s.break_.is_some()),
         (Binge, s.binge_seconds() >= 600),
         (Rewatch, s.rewatch.is_some()),
+        (Graveyard, s.graveyard.is_some()),
         (Songs, s.top_songs.len() >= 3),
         (Likes, s.likes > 0 && !ig),
         (Searches, s.top_searches.len() >= 2 && s.top_searches[0].1 > 1),
@@ -179,6 +185,33 @@ fn extras(s: &Stats) -> Vec<(u64, &'static str)> {
     rows.retain(|r| r.0 > 0);
     rows.truncate(4);
     rows
+}
+
+/// "9:05 pm".
+fn clock_time(t: chrono::NaiveDateTime) -> String {
+    let h = t.hour() as usize;
+    let (n, half) = (if h.is_multiple_of(12) { 12 } else { h % 12 }, if h < 12 { "am" } else { "pm" });
+    format!("{n}:{:02} {half}", t.minute())
+}
+
+/// "8 December", with the year when the period spans several.
+fn day_name(d: NaiveDate, s: &Stats) -> String {
+    let base = format!("{} {}", d.day(), MONTHS[d.month0() as usize]);
+    if matches!(s.period, Period::AllTime) { format!("{base} {}", d.year()) } else { base }
+}
+
+/// What the break went without.
+fn without(p: Platform) -> &'static str {
+    match p {
+        Platform::Instagram => "without a like, comment or message",
+        Platform::TikTok => "without a single TikTok",
+        Platform::YouTube => "without a single YouTube video",
+    }
+}
+
+fn things(p: Platform, n: u64) -> String {
+    let one = if p == Platform::Instagram { "like, comment or message" } else { "video" };
+    if n == 1 { format!("1 {one}") } else if p == Platform::Instagram { format!("{} likes, comments and messages", commas(n)) } else { format!("{} videos", commas(n)) }
 }
 
 fn date(d: NaiveDate) -> String {
@@ -384,9 +417,9 @@ impl Page {
                 match self.slide {
                     Intro | Summary => logo,
                     Total | Binge | Chats | Rewatch | Firsts | Starters | Replies | Words => red,
-                    Time | Searches | Type | Creators => cyan,
+                    Time | Searches | Type | Creators | BigDay => cyan,
                     Weekday | Likes | Posts | Songs | Extras | Instead => white,
-                    Clock | Comments => dark,
+                    Clock | Comments | Break | Graveyard => dark,
                     Calendar => black,
                 }
             }
@@ -402,9 +435,9 @@ impl Page {
                     Intro | Summary => sunset,
                     Total | Searches | Posts | Starters => dusk,
                     Creators | Calendar | Songs | Replies => night,
-                    Weekday | Comments | Time | Extras | Instead | Words => paper,
+                    Weekday | Comments | Time | Extras | Instead | Words | Break | Graveyard => paper,
                     Clock | Chats | Binge => sunset,
-                    Likes | Type | Rewatch | Firsts => rose,
+                    Likes | Type | Rewatch | Firsts | BigDay => rose,
                 }
             }
             Platform::YouTube => {
@@ -412,8 +445,8 @@ impl Page {
                 let red = t(YT_RED, hex(0xE8002E), hex(0xE8002E), hex(0xF30030), WHITE, [WHITE, WHITE]);
                 let white = t(WHITE, hex(0xF2F2F2), hex(0xF2F2F2), hex(0xE9E9E9), YT_INK, [BLACK, BLACK]);
                 match self.slide {
-                    Total | Binge | Songs => red,
-                    Creators | Weekday | Searches | Posts | Likes | Instead => white,
+                    Total | Binge | Songs | BigDay => red,
+                    Creators | Weekday | Searches | Posts | Likes | Instead | Break => white,
                     _ => dark,
                 }
             }
@@ -436,6 +469,10 @@ impl Page {
                 (waking_share(s) * 100.0).max(1.0)
             ),
             Instead => "Typical hours from course guides. Tap for another set.".into(),
+            BigDay if s.platform == Platform::Instagram => "Likes, comments, messages, posts and stories, by hour.".into(),
+            BigDay => "Videos started each hour that day.".into(),
+            Break => "The longest stretch between two days with any activity.".into(),
+            Graveyard => "A video counts as watched if you played it after saving it.".into(),
             Firsts => "The earliest in your export. Tap the card for the next one.".into(),
             Clock => "Drag around the dial to check any hour.".into(),
             Weekday if self.pick.is_none() => "Tap your guess.".into(),
@@ -481,6 +518,13 @@ impl Page {
             Clock => format!("Your busiest hour is {}.", hour_name(s.peak_hour())),
             Weekday => format!("Your busiest day is {}.", DAYS[s.peak_weekday()]),
             Calendar => "A calendar of your year, day by day.".into(),
+            BigDay => s.biggest.as_ref().map_or(String::new(), |b| {
+                format!("Your biggest day was {}, a {}: {}.", date(b.date), DAYS[b.date.weekday().num_days_from_monday() as usize], things(s.platform, b.count as u64))
+            }),
+            Break => s.break_.as_ref().map_or(String::new(), |b| format!("Your longest break was {} days, {}.", b.days(), without(s.platform))),
+            Graveyard => s.graveyard.as_ref().map_or(String::new(), |g| {
+                format!("You saved {} videos to Watch later and watched {}.", commas(g.saved as u64), commas(g.watched as u64))
+            }),
             Binge => format!("Your longest sitting lasted {}, {}.", human(s.binge_seconds()), plural(s.binge.len(), "video")),
             Likes => format!("You gave {}.", plural(s.likes, "like")),
             Creators => format!("Your favourites: {}.", list(&s.top_creators)),
@@ -575,6 +619,9 @@ impl Page {
             Slide::Clock => self.clock(c, s, ptr, &t),
             Slide::Weekday => self.weekday(c, s, ptr, &t),
             Slide::Calendar => self.calendar(c, s, ptr, &t),
+            Slide::BigDay => self.big_day(c, s, &t),
+            Slide::Break => self.long_break(c, s, &t),
+            Slide::Graveyard => self.graveyard(c, s, &t),
             Slide::Binge => self.binge(c, s, ptr, &t),
             Slide::Likes => self.likes(c, s, ptr, &t),
             Slide::Searches => self.searches(c, s, ptr, &t),
@@ -1334,6 +1381,136 @@ impl Page {
         None
     }
 
+    fn big_day(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
+        let b = s.biggest.as_ref()?;
+        let age = self.age;
+        c.reveal("Your biggest day", L, 92.0, 30.0, Bold, Left, t, age - 0.1);
+        let day = day_name(b.date, s);
+        let size = c.fit(&day, Big, W - 2.0 * L, 84.0);
+        let y = 112.0 + size * 0.74;
+        c.reveal(&day, L, y, size, Big, Left, t, age - 0.2);
+        let weekday = format!("a {}", DAYS[b.date.weekday().num_days_from_monday() as usize]);
+        c.reveal(&weekday, L, y + 36.0, 24.0, Bold, Left, t, age - 0.35);
+
+        let n = (b.count as f32 * expo(prog(age, 0.5, 1.6))).round() as u64;
+        let y = y + 112.0;
+        c.reveal(&commas(n), L, y, c.fit(&commas(b.count as u64), Big, W - 2.0 * L, 72.0), Big, Left, t, age - 0.5);
+        let unit = things(s.platform, b.count as u64);
+        let unit = unit.split_once(' ').map_or(unit.as_str(), |u| u.1);
+        let mut line = format!("{unit}, from {} to {}.", clock_time(b.first), clock_time(b.last));
+        if b.seconds >= 3600 {
+            line += &format!(" About {} hours of watching.", hours_text(b.seconds as f32 / 3600.0));
+        }
+        c.para(&line, L, y + 40.0, 19.0, Bold, Left, W - 2.0 * L, t.ink, age - 0.8);
+
+        // That day, hour by hour.
+        let (base, tall) = (560.0, 92.0);
+        let max = *b.hours.iter().max().unwrap_or(&1) as f32;
+        let step = (W - 2.0 * L) / 24.0;
+        for (h, &v) in b.hours.iter().enumerate() {
+            let k = smooth(prog(age, 1.0 + h as f32 * 0.03, 0.5));
+            let hgt = (3.0 + (tall - 3.0) * v as f32 / max.max(1.0)) * k;
+            let x = L + h as f32 * step;
+            c.rrect(x + 1.5, base - hgt, step - 3.0, hgt, 2.0, fade(t.ink, if v as f32 == max { 1.0 } else { 0.55 }));
+        }
+        for (h, label) in [(0, "12 am"), (12, "12 pm"), (23, "11 pm")] {
+            let x = L + h as f32 * step + if h == 23 { step } else { 0.0 };
+            c.text(label, x, base + 20.0, 13.0, Bold, if h == 23 { Right } else { Left }, fade(t.ink, 0.7 * prog(age, 1.2, 0.4)));
+        }
+        None
+    }
+
+    fn long_break(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
+        let b = s.break_.as_ref()?;
+        let age = self.age;
+        c.reveal("Your longest break", L, 92.0, 30.0, Bold, Left, t, age - 0.1);
+        let days = b.days().to_string();
+        let size = c.fit(&days, Big, W - 2.0 * L, 150.0);
+        let y = 112.0 + size * 0.74;
+        c.reveal(&((b.days() as f32 * expo(prog(age, 0.2, 1.4))).round() as i64).to_string(), L, y, size, Big, Left, t, age - 0.2);
+        c.reveal("days", L, y + under(&days, size), 30.0, Bold, Left, t, age - 0.35);
+        let end = c.para(without(s.platform), L, y + under(&days, size) + 40.0, 20.0, Bold, Left, W - 2.0 * L, t.ink, age - 0.6);
+        let (from, to) = (b.from + chrono::Duration::days(1), b.back - chrono::Duration::days(1));
+        let span = if from == to {
+            format!("All of {}.", day_name(from, s))
+        } else if from.year() == to.year() && from.month() == to.month() {
+            format!("{} to {}.", from.day(), day_name(to, s))
+        } else if from.year() == to.year() {
+            format!("{} {} to {}.", from.day(), MONTHS[from.month0() as usize], day_name(to, s))
+        } else {
+            format!("{} to {}.", day_name(from, s), day_name(to, s))
+        };
+        let end = c.para(&span, L, end + 4.0, 18.0, Bold, Left, W - 2.0 * L, fade(t.ink, 0.7), age - 0.75);
+
+        // Every active day as a tick along the period, with the gap lit up.
+        let (first, last) = (s.days[0], *s.days.last().unwrap());
+        let total = (last - first).num_days().max(1) as f32;
+        let at = |d: NaiveDate| L + (W - 2.0 * L) * (d - first).num_days() as f32 / total;
+        let ty = end + 52.0;
+        let k = smooth(prog(age, 0.9, 0.8));
+        for d in &s.days {
+            let x = at(*d);
+            if x <= L + (W - 2.0 * L) * k {
+                c.rrect(x - 0.6, ty - 14.0, 1.2, 28.0, 0.0, fade(t.ink, 0.45));
+            }
+        }
+        let gap = (at(b.from), at(b.back));
+        let glow = smooth(prog(age, 1.6, 0.5));
+        c.rrect(gap.0, ty - 20.0, (gap.1 - gap.0).max(4.0), 40.0, 4.0, fade(accent(c.platform), 0.85 * glow));
+        let ends = [(day_name(first, s), Left, L), (day_name(last, s), Right, W - L)];
+        for (label, align, x) in ends {
+            c.text(&label, x, ty + 40.0, 13.0, Bold, align, fade(t.ink, 0.6 * k));
+        }
+        let back = format!("You came back on {} with {}.", day_name(b.back, s), things(s.platform, b.back_count as u64));
+        c.para(&back, L, ty + 84.0, 19.0, Bold, Left, W - 2.0 * L, t.ink, age - 2.0);
+        None
+    }
+
+    fn graveyard(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
+        let g = s.graveyard.as_ref()?;
+        let age = self.age;
+        let waiting = g.saved - g.watched;
+        c.reveal("Watch later?", L, 92.0, 34.0, Bold, Left, t, age - 0.1);
+        let big = commas(waiting as u64);
+        let size = c.fit(&big, Big, W - 2.0 * L, 130.0);
+        let y = 112.0 + size * 0.74;
+        c.reveal(&commas((waiting as f32 * expo(prog(age, 0.2, 1.4))).round() as u64), L, y, size, Big, Left, t, age - 0.2);
+        let label = if waiting == 1 { "video never got watched" } else { "videos never got watched" };
+        c.reveal(label, L, y + under(&big, size), 26.0, Bold, Left, t, age - 0.35);
+        let mut line = if waiting == 0 {
+            format!("You actually watched all {} you saved. Rare.", commas(g.saved as u64))
+        } else {
+            format!("You saved {} and watched {}.", commas(g.saved as u64), commas(g.watched as u64))
+        };
+        if let Some(d) = g.oldest {
+            line += &format!(" The oldest has waited since {}.", date(d));
+        }
+        c.para(&line, L, y + under(&big, size) + 42.0, 19.0, Bold, Left, W - 2.0 * L, t.ink, age - 0.6);
+
+        // A row of stones for the unwatched, ghosts for the ones that made it.
+        let (cols, rows) = (8usize, 3usize);
+        let n = g.saved.min(cols * rows);
+        let dead = ((waiting as f32 / g.saved as f32) * n as f32).round() as usize;
+        let (sw, sh) = (30.0, 38.0);
+        let gap = (W - 2.0 * L - cols as f32 * sw) / (cols as f32 - 1.0);
+        for i in 0..n {
+            let (row, col) = (i / cols, i % cols);
+            let k = smooth(prog(age, 1.0 + i as f32 * 0.04, 0.5));
+            let x = L + col as f32 * (sw + gap);
+            let base = 460.0 + row as f32 * 58.0;
+            let top = base - sh * k;
+            let stone = i < dead;
+            let ink = mix(t.bg, t.ink, if stone { 0.75 } else { 0.15 });
+            c.rrect(x, top, sw, sh * k, 0.0, ink);
+            c.circle(x + sw / 2.0, top, sw / 2.0 * k, ink);
+            if stone && k > 0.9 {
+                c.text("RIP", x + sw / 2.0, top + 12.0, 9.0, Bold, Center, t.bg);
+            }
+            c.rrect(x - gap / 2.0, base, sw + gap, 2.0, 1.0, fade(t.ink, 0.25 * k));
+        }
+        None
+    }
+
     fn prints(&self, c: &Canvas, s: &Stats) {
         for (i, path) in s.some_pictures(3).enumerate() {
             let k = pop(prog(self.age, 0.5 + i as f32 * 0.16, 0.8));
@@ -1903,6 +2080,14 @@ mod tests {
         assert!(plans(527.0).len() >= 3);
         assert_eq!(plans(527.0), plans(527.0));
         assert_eq!(book(1_000), None);
+        // Someone who watches but never posts, comments or messages.
+        let mut d = crate::data::Dataset::new(Platform::TikTok);
+        d.watches = (0..400).map(|i| chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap().and_hms_opt(20, 0, 0).unwrap() + chrono::Duration::minutes(i * 97)).collect();
+        d.activity = d.watches.clone();
+        let s = Stats::new(&d, Period::Year(2026));
+        let pages: Vec<_> = build(&s).iter().map(|p| p.slide).collect();
+        assert!(!pages.contains(&Slide::Posts) && !pages.contains(&Slide::Firsts) && !pages.contains(&Slide::Extras));
+        assert!(pages.contains(&Slide::BigDay) && pages.contains(&Slide::Summary));
         assert_eq!(book(30_182), Some(("Animal Farm", 1)));
         assert_eq!(book(6_145), Some(("The Cat in the Hat", 3)));
         assert_eq!(wait_text(29), "29 seconds");
