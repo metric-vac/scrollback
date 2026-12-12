@@ -38,10 +38,14 @@ pub enum Extra {
     Vote,
     Voice,
     LiveChat,
+    /// Sounds kept for later (TikTok).
+    Sound,
+    /// Someone else's video put on the viewer's own profile (TikTok).
+    Repost,
 }
 
 impl Extra {
-    pub const COUNT: usize = 6;
+    pub const COUNT: usize = 8;
 }
 
 pub struct Chat {

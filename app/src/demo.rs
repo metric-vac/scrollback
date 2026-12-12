@@ -190,6 +190,7 @@ fn tiktok() -> Value {
     let (year, mut day, end) = span();
 
     let (mut watch, mut likes, mut searches, mut comments, mut shares) = (vec![], vec![], vec![], vec![], vec![]);
+    let (mut saved, mut sounds, mut reposts) = (vec![], vec![], vec![]);
     let terms = [
         "ramen near me", "how to fold a fitted sheet", "capybara", "lisbon travel", "sourdough starter", "f1 edits",
         "small kitchen ideas", "apartment tour", "bass tabs", "film cameras", "marathon plan", "thrift flip",
@@ -218,6 +219,16 @@ fn tiktok() -> Value {
                     if r.f() < 0.012 {
                         shares.push(json!({"Date": stamp(t), "SharedContent": "video", "Method": "chat_head"}));
                     }
+                    let link = json!({"Date": stamp(t), "Link": "https://www.tiktokv.com/share/video/0/"});
+                    if r.f() < 0.03 {
+                        saved.push(link.clone());
+                    }
+                    if r.f() < 0.006 {
+                        reposts.push(link.clone());
+                    }
+                    if r.f() < 0.002 {
+                        sounds.push(link);
+                    }
                     if r.f() < 0.015 {
                         searches.push(json!({"Date": stamp(t), "SearchTerm": r.pick(&terms)}));
                     }
@@ -239,6 +250,21 @@ fn tiktok() -> Value {
             .collect();
         chats.insert(format!("Chat History with {who}:"), Value::Array(msgs));
     }
+    // Groups are keyed by an id, and the export has one key per group.
+    let group: Vec<_> = (0..140)
+        .map(|i| {
+            let t = NaiveDate::from_ymd_opt(year, 2, 1).unwrap() + Duration::days(i % 60);
+            let from = ["sample.account", "juniper", "mo"][i as usize % 3];
+            json!({"Date": stamp(t.and_hms_opt(20, 0, 0).unwrap()), "From": from, "Content": "..."})
+        })
+        .collect();
+    let lives: serde_json::Map<_, _> = (0..12)
+        .map(|i| {
+            let t = stamp(NaiveDate::from_ymd_opt(year, 3, 1).unwrap().and_hms_opt(21, 0, 0).unwrap() + Duration::days(i * 9));
+            let said: Vec<_> = (0..1 + i % 4).map(|_| json!({"CommentTime": t, "CommentContent": "...", "RawTime": 0})).collect();
+            (format!("75{i:017}"), json!({"Comments": said, "Questions": null, "WatchTime": t, "Link": ""}))
+        })
+        .collect();
     let posts: Vec<_> = (0..9)
         .map(|i| {
             let t = NaiveDate::from_ymd_opt(year, 1, 9).unwrap() + Duration::days(i * 5);
@@ -248,13 +274,20 @@ fn tiktok() -> Value {
     let fans: Vec<_> = posts.iter().cycle().take(61).map(|p| json!({"Date": p["Date"], "UserName": "x"})).collect();
     json!({
         "Comment": {"Comments": {"CommentsList": comments}},
-        "Direct Message": {"Direct Messages": {"ChatHistory": chats}},
-        "Likes and Favorites": {"Like List": {"ItemFavoriteList": likes}},
+        "Direct Message": {
+            "Direct Messages": {"ChatHistory": chats},
+            "Group Chat": {"GroupChat": {"Group Chat with Group_Chat_7000000000000000000:": group}}},
+        "Likes and Favorites": {
+            "Favorite Sounds": {"FavoriteSoundList": sounds},
+            "Favorite Videos": {"App": 1, "FavoriteVideoList": saved},
+            "Like List": {"App": 1, "ItemFavoriteList": likes}},
         "Post": {"Posts": {"VideoList": posts}},
         "Profile And Settings": {
             "Follower": {"FansList": fans},
             "Profile Info": {"ProfileMap": {"userName": "sample.account"}}},
+        "TikTok Live": {"Watch Live History": {"WatchLiveMap": lives}},
         "Your Activity": {
+            "Reposts": {"RepostList": reposts},
             "Searches": {"SearchList": searches},
             "Share History": {"ShareHistoryList": shares},
             "Watch History": {"VideoList": watch}},

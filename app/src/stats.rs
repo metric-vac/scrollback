@@ -48,6 +48,7 @@ pub enum MomentKind {
     Message,
     Video,
     Search,
+    Comment,
 }
 
 /// One dated thing on the page of firsts.
@@ -70,15 +71,16 @@ fn firsts(d: &Dataset, period: Period) -> Vec<Moment> {
             out.push(Moment { title, at, what, kind });
         }
     };
-    let text = |v: &[(NaiveDateTime, String)]| v.iter().find(|x| period.has(&x.0)).map(|x| (x.0, printable(&x.1)));
+    // Skips entries with nothing printable, such as a comment that was only a sticker.
+    let text = |v: &[(NaiveDateTime, String)]| v.iter().filter(|x| period.has(&x.0)).map(|x| (x.0, printable(&x.1))).find(|x| !x.1.is_empty());
+    let sent = || d.chats.iter().flat_map(|c| c.messages.iter().filter(|m| m.1 && period.has(&m.0)).map(|m| (m.0, &c.with))).min();
     match d.platform {
         Platform::Instagram => {
             let shown = |story| d.pictures.iter().filter(move |p| p.story == story && period.has(&p.at)).map(|p| (p.at, p.path.clone()));
             add(first("story"), MomentKind::Picture, shown(true).next());
             add(first("post"), MomentKind::Picture, shown(false).next());
             add(first("like"), MomentKind::Like, text(&d.likes));
-            let sent = d.chats.iter().flat_map(|c| c.messages.iter().filter(|m| m.1 && period.has(&m.0)).map(|m| (m.0, &c.with)));
-            add(first("message"), MomentKind::Message, sent.min().map(|(at, with)| (at, printable(with))));
+            add(first("message"), MomentKind::Message, sent().map(|(at, with)| (at, printable(with))));
             let last = match period {
                 Period::Year(y) => format!("Latest story of {y}"),
                 Period::AllTime => "Your latest story".into(),
@@ -90,7 +92,11 @@ fn firsts(d: &Dataset, period: Period) -> Vec<Moment> {
             add(first("video"), MomentKind::Video, video);
             add(first("search"), MomentKind::Search, text(&d.searches));
         }
-        Platform::TikTok => {}
+        Platform::TikTok => {
+            add(first("comment"), MomentKind::Comment, text(&d.comments));
+            add(first("message"), MomentKind::Message, sent().map(|(at, with)| (at, printable(with))));
+            add(first("search"), MomentKind::Search, text(&d.searches));
+        }
     }
     out
 }
@@ -171,7 +177,20 @@ pub struct Stats {
     pub firsts: Vec<Moment>,
     /// Totals by [`Extra`].
     pub extras: [u64; Extra::COUNT],
+    /// When TikTok's watch history begins, if this period has other things from
+    /// well before it: TikTok only keeps the last few months of watching.
+    pub watch_from: Option<NaiveDate>,
     pub kind: Kind,
+}
+
+fn watch_from(d: &Dataset, period: Period) -> Option<NaiveDate> {
+    let start = *d.watches.first().filter(|_| d.platform == Platform::TikTok)?;
+    let early = |t: &NaiveDateTime| period.has(t) && (start - *t).num_days() > 7;
+    let texts = d.searches.iter().chain(&d.comments).map(|x| &x.0);
+    let msgs = d.chats.iter().flat_map(|c| c.messages.iter().map(|m| &m.0));
+    let rest = d.posts.iter().map(|p| &p.0).chain(d.likes.iter().map(|l| &l.0)).chain(d.extras.iter().map(|e| &e.0));
+    let mut all = texts.chain(msgs).chain(rest).chain(&d.followers).chain(&d.following);
+    all.any(early).then(|| start.date())
 }
 
 /// Years worth offering, oldest first, and the one to open on: the latest year
@@ -290,6 +309,7 @@ impl Stats {
             pictures: d.pictures.iter().filter(|p| period.has(&p.at) && !p.path.is_empty()).cloned().collect(),
             firsts: firsts(d, period),
             extras,
+            watch_from: watch_from(d, period),
             kind: Kind::Regular,
         };
         s.kind = s.classify();
@@ -488,6 +508,21 @@ mod tests {
     fn empty_year_does_not_panic() {
         let s = Stats::new(&Dataset::new(Platform::Instagram), Period::Year(2026));
         assert_eq!((s.total, s.per_day(), s.binge_seconds()), (0, 0, 0));
+    }
+
+    #[test]
+    fn tiktok_notes_short_watch_history_and_finds_firsts() {
+        let mut d = Dataset::new(Platform::TikTok);
+        d.watches = vec![at("2026-06-11 20:00:00"), at("2026-06-12 20:00:00")];
+        d.activity = d.watches.clone();
+        d.comments = vec![(at("2021-07-08 10:00:00"), "🔥".into()), (at("2021-07-09 10:00:00"), "so real".into())];
+        d.searches = vec![(at("2026-06-20 10:00:00"), "ramen".into())];
+        let all = Stats::new(&d, Period::AllTime);
+        assert_eq!(all.watch_from, NaiveDate::from_ymd_opt(2026, 6, 11));
+        // Nothing else in 2026 comes from before the watch history starts.
+        assert_eq!(Stats::new(&d, Period::Year(2026)).watch_from, None);
+        let kinds: Vec<_> = all.firsts.iter().map(|m| (m.kind, m.what.as_str())).collect();
+        assert_eq!(kinds, [(MomentKind::Comment, "so real"), (MomentKind::Search, "ramen")]);
     }
 
     #[test]

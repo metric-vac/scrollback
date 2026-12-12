@@ -4,7 +4,7 @@ A website that plays a TikTok, Instagram or YouTube data export back as an inter
 
 `README.md` covers features, controls, privacy, how the numbers are worked out, and deployment. This file is for picking the work back up.
 
-## Where things stand (11 December 2026)
+## Where things stand (12 December 2026)
 
 - The site works and the user loves it.
 - Everything is committed on `master`. The user says when to commit.
@@ -12,12 +12,13 @@ A website that plays a TikTok, Instagram or YouTube data export back as an inter
 - Their real YouTube export is in `youtube/` (6.4 GB of zips, git-ignored, mostly their own uploaded videos). It loads and plays. Its history came as HTML, so the YouTube parser now reads that as well as JSON.
 - Their real Instagram export is in `Instagram/` (one zip, git-ignored). It loads and plays, its totals matched an independent count, and all 333 of its post and story pictures decode.
 - Added on 11 December 2026: the viewer's own pictures, a page of firsts, "And the little things" (Instagram), and YouTube's comments, live chats, uploads and playlists.
-- The user has requested their TikTok export and is waiting for it.
+- Their real TikTok export is in `tiktok/` (one zip holding `user_data_tiktok.json`, git-ignored). On 12 December 2026 it was checked: every count the parser produces matched an independent count, and the zip plays in headless Chromium without errors.
+- Added on 12 December 2026 for TikTok: favourites, reposts, LIVE comments and saved sounds on "And the little things", group chats, a page of firsts (comment, message, search), a note on the Total page when watch history starts late, and a summary that leaves out zeros.
 
 ## Next
 
-1. Get the user's verdict on the pages Claude hasn't seen with real data: anything with names, titles, searches, words, chats or their pictures. Claude only looked at number pages, and checked the rest with made-up data. "All time" and 2023 are the fullest periods on Instagram; 2026 has few stories and no posts.
-2. When the TikTok export arrives, compare its file and key names with `data/tiktok.rs` first, then count independently and compare, as was done for the other two. Expect surprises: both real exports broke assumptions.
+1. Get the user's verdict on the pages Claude hasn't seen with real data: anything with names, titles, searches, words, chats or their pictures. Claude only looked at number pages, and checked the rest with made-up data. "All time" and 2023 are the fullest periods on Instagram; 2026 has few stories and no posts. On TikTok, "All time" and 2026 are full; 2021 to 2025 only have comments, posts, favourites and (from 2024) chats.
+2. TikTok sections still unread, by choice so far: hashtags, profile views, mini drama history, gifts and coins, login history, ads. Login history and ads stay out.
 3. An idea offered but not answered: more designed letter tiles for YouTube channels, or real channel pictures as an off-by-default option that says what it sends.
 4. Before every push, check that no export files are tracked. `.gitignore` covers zips, history and `user_data` files, and the `youtube/`, `Instagram/` and `TikTok/` folders, but **not** an export unzipped anywhere else.
 
@@ -53,12 +54,14 @@ Needs `rustup target add wasm32-unknown-unknown` once per machine; already done 
 
 - Instagram's parser was checked against a real December 2026 export, which mixes `label_values`, `string_list_data` and `string_map_data` files. Other dates and languages may differ.
 - Pages only claim what the data supports: "kept saying" and "kept coming back to" need something that happened more than once, otherwise the page is left out.
-- `Extra` in `data/mod.rs` holds small habits (posts sent, calls, saves, polls, voice notes, live chats). Instagram shows them on their own page, YouTube on "What you put back in".
+- `Extra` in `data/mod.rs` holds small habits (posts sent, calls, saves, polls, voice notes, live chats, saved sounds, reposts). Instagram and TikTok show them on their own page, YouTube on "What you put back in".
 - `data/takeout_csv.rs` recognises YouTube's CSVs by their English column names. Subscriptions are skipped because they have no dates.
 - The viewer's own posts and stories appear on the total, firsts and posts pages. Rust sends a `pictures` event with the paths it wants for that period; `site.js` decodes and shrinks them (a still for videos) and returns pixels through `sb_photo`. Never include pictures from messages. Native `--export` has no pictures, so check those pages in a browser.
 - Neither export has profile pictures, and fetching them would break the promise that the site contacts nobody, so channels and accounts are letters on purpose.
 - Instagram repeats itself: `archived_posts.json` can list the same posts as `posts.json` (matched by media file name), and `past_instagram_insights/stories.json` lists every story again. Threads files and ad feedback are skipped on purpose.
-- TikTok is the least certain parser now. Its older layout was confirmed from published code; the newer one was not. YouTube's field names match Google's schema reference.
+- TikTok's December 2026 layout is confirmed from the user's export. Its older layout was confirmed from published code. Watch history starts on 11 June 2026, likes on 22 September and searches and shares in 2026, while comments, posts, favourites and followers go back to 2021: TikTok keeps only recent history, so `Stats::watch_from` notes it on the Total page.
+- In TikTok's export, "Like List" (`ItemFavoriteList`) is likes and "Favorite Videos" (`FavoriteVideoList`) is saves, despite the names. Group chats are keyed only by an id, so they're called "your group chat". LIVE comments are under `WatchLiveMap`, keyed by LIVE id.
+- YouTube's field names match Google's schema reference.
 - YouTube HTML dates are already in the account's time zone and are used as printed. Only English month names are understood.
 - GitHub Pages can't send headers, so `web/index.html` repeats the server's CSP as a `<meta>` tag (without `frame-ancestors`). Change both together.
 - `site.js` is a plain script: a top-level `const` named like a browser global (`history`, `open`) hides it.
@@ -79,10 +82,10 @@ To debug a parser, look at file names, key names and counts, not text or picture
 Menu names vary a little by app version. Times are typical, not guaranteed.
 
 **Instagram** (under an hour to a day or two)
-1. Profile, menu, Accounts Center, Your information and permissions, Export your information.
-2. Create export, pick the account, Export to device.
-3. Format **JSON** (not HTML), date range **All time**, media quality Medium or better, since the site shows posts and stories.
-4. Optional, for a faster export: keep only likes, comments, messages, searches, followers and following, posts and stories, saved posts, story interactions, and personal information.
+1. Profile, the three lines, Meta account, Your information and permissions, Export your information.
+2. Create export, choose the account, Export to device.
+3. Format **JSON** (not HTML), media quality Medium or better (the site shows posts and stories), date range **All time**.
+4. Check that Customize information says **All available information**, then Start export.
 5. Download the zip from the same page when the email arrives. The link expires after a few days.
 
 **YouTube** (minutes to a few hours, the fastest)

@@ -140,12 +140,22 @@ fn put_in(s: &Stats) -> Vec<(u64, &'static str)> {
     rows
 }
 
-/// Rows for Instagram's small habits.
+/// Rows for Instagram's and TikTok's small habits.
 fn extras(s: &Stats) -> Vec<(u64, &'static str)> {
+    let n = |e, one, many| (s.extra(e), if s.extra(e) == 1 { one } else { many });
+    if s.platform == Platform::TikTok {
+        let mut rows = vec![
+            n(Extra::Saved, "video saved to favourites", "videos saved to favourites"),
+            n(Extra::Repost, "video reposted", "videos reposted"),
+            n(Extra::LiveChat, "comment in a LIVE", "comments in LIVEs"),
+            n(Extra::Sound, "sound saved", "sounds saved"),
+        ];
+        rows.retain(|r| r.0 > 0);
+        return rows;
+    }
     if s.platform != Platform::Instagram {
         return vec![];
     }
-    let n = |e, one, many| (s.extra(e), if s.extra(e) == 1 { one } else { many });
     let minutes = s.extra(Extra::Call) / 60;
     let mut rows = vec![
         n(Extra::Sent, "post sent to friends", "posts sent to friends"),
@@ -272,7 +282,10 @@ impl Page {
         match self.slide {
             Intro | Summary => String::new(),
             Total if s.platform == Platform::Instagram => "Likes, comments, messages you sent, posts and stories.".into(),
-            Total => "Counted from your watch history. Tap to send the feed flying.".into(),
+            Total => match s.watch_from {
+                Some(d) => format!("TikTok only keeps recent watch history, so this count starts on {}.", date(d)),
+                None => "Counted from your watch history. Tap to send the feed flying.".into(),
+            },
             Time => format!(
                 "Estimated from the gaps between videos. The water line is your share of waking hours: {:.0}%.",
                 (waking_share(s) * 100.0).max(1.0)
@@ -293,6 +306,7 @@ impl Page {
             Chats => "Messages in both directions.".into(),
             Posts if s.platform == Platform::Instagram => "Counted from your posts, stories and followers files.".into(),
             Posts if s.platform == Platform::YouTube => "From the comments, uploads and playlists in your export.".into(),
+            Extras if s.platform == Platform::TikTok => "From your favourites, reposts and LIVEs you watched.".into(),
             Extras => "From your messages, saved posts and story replies.".into(),
             Posts => "Likes are the totals at the time of your export.".into(),
             Type => "Based on the habit that stands out most in your data.".into(),
@@ -1042,12 +1056,17 @@ impl Page {
         let (w, h) = (CARD.w * scale, CARD.h * scale);
         c.card(at + vec2(4.0, 7.0), w, h, 16.0, tilt, fade(BLACK, 0.22 * alpha));
         c.card(at, w, h, 16.0, tilt, fade(WHITE, alpha));
-        let fill = match m.kind {
-            MomentKind::Picture => hex(0x2A1B45),
-            MomentKind::Like => hex(0xD62976),
-            MomentKind::Message => hex(0x3F3BC4),
-            MomentKind::Video => YT_RED,
-            MomentKind::Search => YT_INK,
+        let fill = match (c.platform, m.kind) {
+            // The page behind is red, so the cards keep to TikTok's other colours.
+            (Platform::TikTok, MomentKind::Comment) => hex(0x0A8F8B),
+            (Platform::TikTok, MomentKind::Search) => hex(0x2B2B31),
+            (Platform::TikTok, _) => INK,
+            (_, MomentKind::Comment) => hex(0x3F3BC4),
+            (_, MomentKind::Picture) => hex(0x2A1B45),
+            (_, MomentKind::Like) => hex(0xD62976),
+            (_, MomentKind::Message) => hex(0x3F3BC4),
+            (_, MomentKind::Video) => YT_RED,
+            (_, MomentKind::Search) => YT_INK,
         };
         let (iw, ih) = (w - 18.0, h - 18.0);
         c.card(at, iw, ih, 9.0, tilt, fade(fill, alpha));
@@ -1067,7 +1086,7 @@ impl Page {
         let o = at - vec2(0.0, 58.0);
         match m.kind {
             MomentKind::Like => c.heart(o.x, o.y, 46.0 + 2.0 * (c.time * 3.0).sin(), 0.0, fade(WHITE, alpha)),
-            MomentKind::Message => {
+            MomentKind::Message | MomentKind::Comment => {
                 c.rrect(o.x - 52.0, o.y - 34.0, 104.0, 66.0, 28.0, fade(WHITE, alpha));
                 c.rrect(o.x - 52.0, o.y, 32.0, 32.0, 6.0, fade(WHITE, alpha));
                 for i in 0..3 {
@@ -1085,6 +1104,7 @@ impl Page {
         let name = match m.kind {
             MomentKind::Like => format!("@{}", m.what),
             MomentKind::Message => format!("to {}", m.what),
+            MomentKind::Comment => format!("\u{201C}{}\u{201D}", m.what),
             _ => m.what.clone(),
         };
         let room = iw - 28.0;
@@ -1450,9 +1470,20 @@ impl Page {
         if s.total >= 50 {
             rows.push(("Scroll type", s.kind.name(s.platform).join(" ")));
         }
-        if rows.len() < 4 {
-            rows.push(("Comments", commas(s.comments as u64)));
-            rows.push(("Searches", commas(s.searches as u64)));
+        // Fills a thin card with whatever else there is, leaving out zeros that
+        // might only mean the export doesn't go back that far.
+        let tt = s.platform == Platform::TikTok;
+        let more = [
+            ("Comments", s.comments as u64),
+            ("Searches", s.searches as u64),
+            ("Messages sent", if gram { 0 } else { s.sent as u64 }),
+            (if tt { "Videos posted" } else { "Videos uploaded" }, if gram { 0 } else { s.posts as u64 }),
+            ("Videos saved", if tt { s.extra(Extra::Saved) } else { 0 }),
+        ];
+        for (label, n) in more {
+            if rows.len() < 4 && n > 0 {
+                rows.push((label, commas(n)));
+            }
         }
         let top = y + 74.0;
         let pitch = ((y0 + 506.0 - top) / rows.len() as f32).min(52.0);

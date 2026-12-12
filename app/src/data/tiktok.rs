@@ -5,7 +5,7 @@
 //! History", ...), so sections are looked up by name at any depth instead of by
 //! a fixed path.
 
-use super::{Chat, Dataset, Platform};
+use super::{Chat, Dataset, Extra, Platform};
 use crate::clock;
 use chrono::NaiveDateTime;
 use serde_json::Value;
@@ -26,6 +26,15 @@ pub fn read(root: &Value) -> Option<Dataset> {
     let mut chats = Vec::new();
     collect_chats(root, &name, &mut chats);
     let likes = dates(root, &["ItemFavoriteList", "Like List"]);
+    let mut extras: Vec<_> = [
+        (["FavoriteVideoList", "Favorite Videos"], Extra::Saved),
+        (["FavoriteSoundList", "Favorite Sounds"], Extra::Sound),
+        (["RepostList", "Reposts"], Extra::Repost),
+    ]
+    .into_iter()
+    .flat_map(|(names, e)| dates(root, &names).into_iter().map(move |t| (t, e, 1)))
+    .collect();
+    live_comments(root, &mut extras);
     Some(Dataset {
         watches: dates(root, &["Watch History", "Video Browsing History"]),
         likes: likes.into_iter().map(|t| (t, String::new())).collect(),
@@ -39,6 +48,7 @@ pub fn read(root: &Value) -> Option<Dataset> {
             .filter_map(|v| Some((date(v)?, field(v, "likes").and_then(number).unwrap_or(0))))
             .collect(),
         chats,
+        extras,
         name,
         ..Dataset::new(Platform::TikTok)
     })
@@ -88,7 +98,11 @@ fn number(v: &Value) -> Option<u64> {
 
 /// Export timestamps are UTC ("2026-03-01 21:04:11", sometimes with a " UTC" suffix).
 fn date(v: &Value) -> Option<NaiveDateTime> {
-    let s = field(v, "date")?.as_str()?.get(..19)?.replace('T', " ");
+    date_at(v, "date")
+}
+
+fn date_at(v: &Value, key: &str) -> Option<NaiveDateTime> {
+    let s = field(v, key)?.as_str()?.get(..19)?.replace('T', " ");
     let utc = NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S").ok()?;
     clock::local(utc.and_utc().timestamp())
 }
@@ -104,18 +118,30 @@ fn dated_text(root: &Value, names: &[&str], key: &str) -> Vec<(NaiveDateTime, St
         .collect()
 }
 
-/// Conversations are keyed "Chat History with <name>:".
+/// Comments typed while watching someone's LIVE, which is keyed by its id.
+fn live_comments(root: &Value, out: &mut Vec<(NaiveDateTime, Extra, u32)>) {
+    let Some(Value::Object(lives)) = find(root, "watchlivemap", &Value::is_object) else { return };
+    let comments = lives.values().filter_map(|l| field(l, "comments")?.as_array()).flatten();
+    out.extend(comments.filter_map(|c| date_at(c, "commenttime")).map(|t| (t, Extra::LiveChat, 1)));
+}
+
+/// Conversations are keyed "Chat History with <name>:", groups "Group Chat with <id>:".
 fn collect_chats(v: &Value, me: &str, out: &mut Vec<Chat>) {
     let Value::Object(m) = v else { return };
     for (k, v) in m {
-        match (k.strip_prefix("Chat History with "), v) {
+        let with = k.strip_prefix("Chat History with ").map(|w| w.trim_end_matches(':').trim().to_string());
+        // A group's key holds only an id, which means nothing to the viewer.
+        let group = k.starts_with("Group Chat with ");
+        let groups = out.iter().filter(|c| c.with.starts_with("group chat ") || c.with == "your group chat").count();
+        let group_name = || if groups == 0 { "your group chat".to_string() } else { format!("group chat {}", groups + 1) };
+        match (with.or_else(|| group.then(group_name)), v) {
             (Some(with), Value::Array(list)) => {
-                let with = with.trim_end_matches(':').trim().to_string();
                 let messages: Vec<_> = list
                     .iter()
                     .filter_map(|msg| {
                         let from = field(msg, "from").and_then(Value::as_str).unwrap_or_default();
-                        let mine = if me.is_empty() { from != with } else { from == me };
+                        // Without the viewer's name, only a one-to-one chat says who is who.
+                        let mine = if me.is_empty() { !group && from != with } else { from == me };
                         Some((date(msg)?, mine))
                     })
                     .collect();
@@ -168,6 +194,39 @@ mod tests {
         assert_eq!((d.followers.len(), d.following.len(), d.shares.len()), (1, 0, 0));
         assert_eq!(d.chats[0].with, "ana");
         assert_eq!(d.chats[0].messages.iter().filter(|m| m.1).count(), 1);
+    }
+
+    #[test]
+    fn reads_saves_reposts_lives_and_groups() {
+        let d = load(&json!({
+            "Direct Message": {
+                "Direct Messages": {"ChatHistory": {"Chat History with ana:": [{"Date": "2026-01-02 10:00:00", "From": "me"}]}},
+                "Group Chat": {"GroupChat": {
+                    "Group Chat with Group_Chat_1:": [
+                        {"Date": "2026-01-02 10:00:00", "From": "me"},
+                        {"Date": "2026-01-02 10:01:00", "From": "ana"}],
+                    "Group Chat with Group_Chat_2:": [{"Date": "2026-01-02 10:00:00", "From": "bo"}]}}},
+            "Likes and Favorites": {
+                "Favorite Sounds": {"FavoriteSoundList": [{"Date": "2026-01-02 10:00:00", "Link": "x"}]},
+                "Favorite Videos": {"App": 1, "FavoriteVideoList": [
+                    {"Date": "2021-07-10 10:00:00", "Link": "x"}, {"Date": "2026-01-02 10:00:00", "Link": "y"}]},
+                "Like List": {"App": 1, "ItemFavoriteList": [{"date": "2026-01-02 10:00:00", "link": "x"}]}},
+            "Profile And Settings": {"Profile Info": {"ProfileMap": {"userName": "me"}}},
+            "TikTok Live": {"Watch Live History": {"WatchLiveMap": {
+                "7500000000000000001": {"Comments": [
+                    {"CommentTime": "2026-01-02 10:00:00", "CommentContent": "hi", "RawTime": 1},
+                    {"CommentTime": "2026-01-02 10:01:00", "CommentContent": "yo", "RawTime": 2}],
+                    "Questions": null, "WatchTime": "2026-01-02 10:00:00", "Link": ""},
+                "7500000000000000002": {"Comments": null, "Questions": null, "WatchTime": "2026-01-03 10:00:00", "Link": ""}}}},
+            "Your Activity": {"Reposts": {"RepostList": [{"Date": "2026-01-02 10:00:00", "Link": "x"}]}}
+        }))
+        .unwrap();
+        let count = |e| d.extras.iter().filter(|x| x.1 == e).count();
+        assert_eq!((count(Extra::Saved), count(Extra::Sound), count(Extra::Repost), count(Extra::LiveChat)), (2, 1, 1, 2));
+        assert_eq!(d.likes.len(), 1);
+        let names: Vec<_> = d.chats.iter().map(|c| c.with.as_str()).collect();
+        assert_eq!(names, ["ana", "your group chat", "group chat 2"]);
+        assert_eq!(d.chats[1].messages.iter().filter(|m| m.1).count(), 1);
     }
 
     #[test]
