@@ -30,6 +30,7 @@ pub enum Slide {
     Guess,
     Time,
     Instead,
+    Thumb,
     Clock,
     Weekday,
     Calendar,
@@ -49,7 +50,6 @@ pub enum Slide {
     Words,
     Posts,
     Extras,
-    Fake,
     Vs,
     Bingo,
     Type,
@@ -113,6 +113,7 @@ pub fn build(s: &Stats) -> Vec<Page> {
         (Creators, s.top_creators.len() >= 3),
         (Time, s.seconds > 3600),
         (Instead, !ig && plan(s.est_hours(), 0).is_some()),
+        (Thumb, s.platform == Platform::TikTok && swiped(s) >= TOWERS[0].1),
         (Clock, s.total > 0),
         (Weekday, s.total >= 20),
         (Calendar, s.total > 0),
@@ -132,7 +133,6 @@ pub fn build(s: &Stats) -> Vec<Page> {
         (Words, ig && book(s.words).is_some()),
         (Posts, !put_in(s).is_empty()),
         (Extras, extras(s).len() >= 2),
-        (Fake, facts(s, 0).is_some()),
         (Vs, s.vs.is_some()),
         (Bingo, s.total >= 50),
         (Type, s.total >= 50),
@@ -293,82 +293,63 @@ fn bingo(s: &Stats) -> [(&'static str, bool); 9] {
     }
 }
 
+/// One swipe moves TikTok's feed a full screen: about 15 cm on a typical phone.
+const SWIPE: f32 = 0.152;
+
+/// Things to stack the distance against, and their heights in metres.
+const TOWERS: [(&str, f32); 3] = [("the Eiffel Tower", 330.0), ("the Burj Khalifa", 828.0), ("Mount Everest", 8849.0)];
+
+/// Metres of feed swiped past, one screen per video.
+fn swiped(s: &Stats) -> f32 {
+    s.total as f32 * SWIPE
+}
+
+/// The tallest thing the distance stacks at least twice, or once for Everest.
+fn tower(m: f32) -> usize {
+    if m >= TOWERS[2].1 { 2 } else if m >= TOWERS[1].1 * 2.0 { 1 } else { 0 }
+}
+
+/// "950 m" or "10.4 km".
+fn metres(m: f32) -> String {
+    if m < 1000.0 { format!("{} m", m.round() as u32) } else { format!("{:.1} km", m / 1000.0) }
+}
+
+/// A plain silhouette standing on `foot`, `size` wide and tall.
+fn landmark(c: &Canvas, which: usize, foot: Vec2, size: Vec2, [ink, bg]: [Color; 2]) {
+let (w, h) = (size.x, size.y);
+    if h < 2.0 {
+        return;
+    }
+    let at = |x: f32, y: f32| foot + vec2(x * w, -y * h);
+    match which {
+        0 => {
+            // Eiffel Tower: tapering legs, an arch, two decks and a spire.
+            c.poly(&[at(-0.42, 0.0), at(0.42, 0.0), at(0.07, 0.82), at(-0.07, 0.82)], ink);
+            c.circle(foot.x, foot.y, w * 0.22, bg);
+            c.rrect(foot.x - w * 0.32, foot.y - h * 0.3, w * 0.64, (h * 0.04).max(2.0), 1.0, ink);
+            c.rrect(foot.x - w * 0.16, foot.y - h * 0.58, w * 0.32, (h * 0.035).max(2.0), 1.0, ink);
+            c.stroke(at(0.0, 0.8), at(0.0, 1.0), (w * 0.05).max(1.5), ink);
+        }
+        1 => {
+            // Burj Khalifa: setbacks narrowing to a needle.
+            for (j, (half, top)) in [(0.3, 0.35), (0.22, 0.55), (0.15, 0.72), (0.09, 0.84)].iter().enumerate() {
+                let bottom = [0.0, 0.35, 0.55, 0.72][j];
+                c.poly(&[at(-half, bottom), at(*half, bottom), at(half * 0.85, *top), at(-half * 0.85, *top)], ink);
+            }
+            c.stroke(at(0.0, 0.84), at(0.0, 1.0), (w * 0.04).max(1.5), ink);
+        }
+        _ => {
+            // Everest: a broad peak, snow on top.
+            c.poly(&[at(-0.6, 0.0), at(0.6, 0.0), at(0.0, 1.0)], mix(ink, bg, 0.45));
+            c.poly(&[at(-0.16, 0.74), at(0.0, 1.0), at(0.16, 0.74)], ink);
+        }
+    }
+}
+
 /// Rows, columns and diagonals of the bingo card that are all earned.
 fn bingo_lines(card: &[(&str, bool); 9]) -> Vec<[usize; 3]> {
     const LINES: [[usize; 3]; 8] = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
     LINES.into_iter().filter(|l| l.iter().all(|&i| card[i].1)).collect()
-}
-
-/// Shortens a name or search for a sentence.
-fn clip(s: &str) -> String {
-    if s.chars().count() <= 28 { s.into() } else { format!("{}…", s.chars().take(26).collect::<String>().trim_end()) }
-}
-
-/// Three statements for "Spot the fake", and which one is made up. Each kind
-/// of fact has a true wording and a false one that's sure to be false.
-fn facts(s: &Stats, seed: u64) -> Option<([String; 3], usize)> {
-    let mut pool: Vec<(String, String)> = vec![];
-    let doing = match s.platform {
-        Platform::Instagram => "on Instagram",
-        _ => "watching",
-    };
-    if s.total >= 20 {
-        let quiet = argmin(&s.weekdays);
-        if s.weekdays[quiet] < s.weekdays[s.peak_weekday()] {
-            let day = |d: usize| format!("{} is your busiest day of the week.", DAYS[d]);
-            pool.push((day(s.peak_weekday()), day(quiet)));
-        }
-        let quiet = argmin(&s.hours);
-        if s.hours[quiet] < s.hours[s.peak_hour()] {
-            let hour = |h: usize| format!("You're {doing} most around {}.", hour_name(h));
-            pool.push((hour(s.peak_hour()), hour(quiet)));
-        }
-    }
-    let yt = s.platform == Platform::YouTube;
-    let list = if yt { &s.top_creators } else { &s.top_chats };
-    let line = |n: &str| if yt { format!("{n} is the channel you watched most.") } else { format!("You message {n} more than anyone.") };
-    if list.len() >= 3 && list[0].1 > list[2].1 && list[0].0 != list[2].0 {
-        pool.push((line(&clip(&list[0].0)), line(&clip(&list[2].0))));
-    }
-    let q = &s.top_searches;
-    if q.len() >= 3 && q[0].1 > q[q.len() - 1].1 {
-        let search = |x: &str| format!("Your top search was \"{}\".", clip(x));
-        pool.push((search(&q[0].0), search(&q[q.len() - 1].0)));
-    }
-    if let Some(b) = &s.biggest && b.count >= 10 && s.days.len() >= 10 {
-        let other = s.days[(seed as usize / 5) % s.days.len()];
-        let other = if other == b.date { s.days[0].max(s.days[s.days.len() - 1]) } else { other };
-        if other != b.date {
-            let day = |d: NaiveDate| format!("Your biggest day was {}.", day_name(d, s));
-            pool.push((day(b.date), day(other)));
-        }
-    }
-    if s.top_songs.len() >= 3 && s.top_songs[0].2 > s.top_songs[2].2 && s.top_songs[0].0 != s.top_songs[2].0 {
-        let song = |t: &str| format!("\"{}\" was your most played song.", clip(t));
-        pool.push((song(&s.top_songs[0].0), song(&s.top_songs[2].0)));
-    }
-    if let Some(r) = &s.replies && r.you != r.them {
-        let (yes, no) = ("You reply faster than they reply to you.".to_string(), "They reply faster than you do.".to_string());
-        pool.push(if r.you < r.them { (yes, no) } else { (no, yes) });
-    }
-    if pool.len() < 3 {
-        return None;
-    }
-    let mut pick: Vec<usize> = (0..pool.len()).collect();
-    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    for i in (1..pick.len()).rev() {
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        pick.swap(i, (x % (i as u64 + 1)) as usize);
-    }
-    let fake = (x >> 5) as usize % 3;
-    let lines = [0, 1, 2].map(|i| if i == fake { pool[pick[i]].1.clone() } else { pool[pick[i]].0.clone() });
-    Some((lines, fake))
-}
-
-fn argmin(v: &[u32]) -> usize {
-    (0..v.len()).min_by_key(|&i| (v[i], i)).unwrap_or(0)
 }
 
 /// "+40%", "–12%", "×3" or "the same".
@@ -660,7 +641,7 @@ impl Page {
 
     pub fn restart(&mut self) {
         // A guess or a flipped card stays as the viewer left it.
-        let keep = matches!(self.slide, Slide::Weekday | Slide::Type | Slide::Guess | Slide::Fake) && self.pick.is_some();
+        let keep = matches!(self.slide, Slide::Weekday | Slide::Type | Slide::Guess) && self.pick.is_some();
         let (pick, a) = if keep { (self.pick, self.a) } else { (None, 0.0) };
         *self = Page { liked: self.liked, pick, a, pick_age: 9.0, engaged: keep, seed: self.seed, ..Page::new(self.slide, self.platform) };
     }
@@ -678,9 +659,9 @@ impl Page {
                 let logo = Theme { tuck: vec2(34.0, 44.0), ..t(BLACK, CYAN, RED, WHITE, WHITE, [CYAN, RED]) };
                 match self.slide {
                     Intro | Summary => logo,
-                    Total | Binge | Chats | Rewatch | Firsts | Starters | Replies | Words => red,
+                    Total | Binge | Chats | Rewatch | Firsts | Starters | Replies | Words | Thumb => red,
                     Time | Searches | Type | Creators | BigDay => cyan,
-                    Weekday | Likes | Posts | Songs | Extras | Instead | Guess | Fake => white,
+                    Weekday | Likes | Posts | Songs | Extras | Instead | Guess => white,
                     Clock | Comments | Break | Graveyard | Vs | Bingo => dark,
                     Calendar => black,
                 }
@@ -697,9 +678,9 @@ impl Page {
                     Intro | Summary => sunset,
                     Total | Searches | Posts | Starters => dusk,
                     Creators | Calendar | Songs | Replies | Vs | Bingo => night,
-                    Weekday | Comments | Time | Extras | Instead | Words | Break | Graveyard | Guess | Fake => paper,
+                    Weekday | Comments | Time | Extras | Instead | Words | Break | Graveyard | Guess => paper,
                     Clock | Chats | Binge => sunset,
-                    Likes | Type | Rewatch | Firsts | BigDay => rose,
+                    Likes | Type | Rewatch | Firsts | BigDay | Thumb => rose,
                 }
             }
             Platform::YouTube => {
@@ -708,7 +689,7 @@ impl Page {
                 let white = t(WHITE, hex(0xF2F2F2), hex(0xF2F2F2), hex(0xE9E9E9), YT_INK, [BLACK, BLACK]);
                 match self.slide {
                     Total | Binge | Songs | BigDay => red,
-                    Creators | Weekday | Searches | Posts | Likes | Instead | Break | Guess | Fake => white,
+                    Creators | Weekday | Searches | Posts | Likes | Instead | Break | Guess => white,
                     _ => dark,
                 }
             }
@@ -731,6 +712,7 @@ impl Page {
                 (waking_share(s) * 100.0).max(1.0)
             ),
             Instead => "Typical hours from course guides. A new mix every time.".into(),
+            Thumb => "Each swipe moves the feed a full screen, about 15 cm on a typical phone.".into(),
             BigDay if s.platform == Platform::Instagram => "Likes, comments, messages, posts and stories, by hour.".into(),
             BigDay => "Videos started each hour that day.".into(),
             Break => "The longest stretch between two days with any activity.".into(),
@@ -738,8 +720,6 @@ impl Page {
             Firsts => "The earliest in your export. Tap the card for the next one.".into(),
             Clock => "Drag around the dial to check any hour.".into(),
             Weekday | Guess if self.pick.is_none() => "Tap your guess.".into(),
-            Fake if self.pick.is_none() => "Two are true. Tap the one that isn't.".into(),
-            Fake => "The true ones come straight from your data.".into(),
             Bingo => "Lines count across, down and corner to corner.".into(),
             Guess if s.platform == Platform::YouTube => "Videos watched from each channel.".into(),
             Guess => "Messages in both directions.".into(),
@@ -785,10 +765,13 @@ impl Page {
                 let set = plan(s.est_hours(), self.seed).unwrap_or_default();
                 format!("In that time you could have {}.", set.iter().map(|&(i, n)| times(i, n)).collect::<Vec<_>>().join("; "))
             }
+            Thumb => {
+                let (m, i) = (swiped(s), tower(swiped(s)));
+                format!("Your feed moved {} past your thumb, {:.1} times the height of {}.", metres(m), m / TOWERS[i].1, TOWERS[i].0)
+            }
             Firsts => s.firsts.iter().map(|m| format!("{}: {}.", m.title, date(m.at.date()))).collect::<Vec<_>>().join(" "),
             Clock => format!("Your busiest hour is {}.", hour_name(s.peak_hour())),
             Weekday => format!("Your busiest day is {}.", DAYS[s.peak_weekday()]),
-            Fake => facts(s, self.seed).map_or(String::new(), |(lines, fake)| format!("Spot the fake: {} The fake one: {}", lines.join(" "), lines[fake])),
             Bingo => {
                 let card = bingo(s);
                 let got: Vec<_> = card.iter().filter(|x| x.1).map(|x| x.0.replace('\n', " ")).collect();
@@ -834,7 +817,7 @@ impl Page {
 
     /// Should the story wait here until the viewer does something?
     pub fn waits(&self) -> bool {
-        matches!(self.slide, Slide::Weekday | Slide::Type | Slide::Guess | Slide::Fake) && self.pick.is_none()
+        matches!(self.slide, Slide::Weekday | Slide::Type | Slide::Guess) && self.pick.is_none()
     }
 
     /// Does a tap here do something on the page, rather than turn it?
@@ -850,7 +833,6 @@ impl Page {
             Slide::Weekday => self.pick.is_none() && stage && (168.0..540.0).contains(&p.y),
             Slide::Calendar => self.claims_across(p) && stage,
             Slide::Type => self.pick.is_none() && stage && (110.0..540.0).contains(&p.y),
-            Slide::Fake => self.pick.is_none() && stage && (FAKE_Y..FAKE_Y + 3.0 * FAKE_PITCH).contains(&p.y),
             Slide::Guess => self.pick.is_none() && stage && (GUESS_Y..GUESS_Y + 3.0 * GUESS_PITCH).contains(&p.y),
             Slide::Creators => self.creator_at(p, s).is_some(),
             Slide::Firsts => CARD.contains(p),
@@ -878,7 +860,6 @@ impl Page {
         match self.slide {
             Slide::Weekday if self.pick.is_none() => self.pick = Some(s.peak_weekday()),
             Slide::Type if self.pick.is_none() => self.pick = Some(1),
-            Slide::Fake if self.pick.is_none() => self.pick = facts(s, self.seed).map(|f| f.1),
             Slide::Guess if self.pick.is_none() => self.pick = guess_list(s).and_then(|(_, v)| guess_options(v.len(), self.seed).iter().position(|&i| i == 0)),
             _ => {}
         }
@@ -902,11 +883,11 @@ impl Page {
             Slide::Songs => self.songs(c, s, &t),
             Slide::Time => self.time(c, s, ptr, clean, &t),
             Slide::Instead => self.instead(c, s, &t),
+            Slide::Thumb => self.thumb(c, s, &t),
             Slide::Clock => self.clock(c, s, ptr, &t),
             Slide::Weekday => self.weekday(c, s, ptr, &t),
             Slide::Guess => self.guess(c, s, ptr, &t),
             Slide::Vs => self.vs(c, s, &t),
-            Slide::Fake => self.fake(c, s, ptr, &t),
             Slide::Bingo => self.bingo(c, s, &t),
             Slide::Calendar => self.calendar(c, s, ptr, &t),
             Slide::BigDay => self.big_day(c, s, &t),
@@ -1349,66 +1330,33 @@ impl Page {
         act
     }
 
-    fn fake(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, t: &Theme) -> Option<Act> {
-        let (lines, fake) = facts(s, self.seed)?;
-        let title = match self.pick {
-            None => "Spot the fake",
-            Some(g) if g == fake => "Spotted it. That one's made up.",
-            Some(_) => "Nope, that one's true.",
-        };
-        let title_age = if self.pick.is_some() { self.pick_age } else { self.age - 0.1 };
-        for (i, l) in c.wrap(title, 34.0, Bold, 330.0).iter().enumerate() {
-            c.reveal(l, L, 92.0 + i as f32 * 40.0, 34.0, Bold, Left, t, title_age - i as f32 * 0.08);
+    fn thumb(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
+        let age = self.age;
+        let m = swiped(s);
+        let which = tower(m);
+        let (name, height) = TOWERS[which];
+        c.reveal("Your feed moved", L, 92.0, 34.0, Bold, Left, t, age - 0.1);
+        let shown = metres(m * expo(prog(age, 0.3, 1.6)));
+        c.reveal(&shown, L, 178.0, c.fit(&metres(m), Big, W - 2.0 * L, 84.0), Big, Left, t, age - 0.25);
+        let line = format!("past your thumb: a screen for each of your {}.", plural(s.total, "video"));
+        c.para(&line, L, 214.0, 18.0, Bold, Left, W - 2.0 * L, t.ink, age - 0.45);
+
+        // The towers, rising one after another; the last is only as tall as
+        // the distance left over.
+        let times = m / height;
+        let n = times.ceil().min(11.0) as usize;
+        let base = 476.0;
+        let slot = ((W - 2.0 * L) / n as f32).min(96.0);
+        for i in 0..n {
+            let part = if i + 1 == n && times < 11.0 { times - i as f32 } else { 1.0 };
+            let k = pop(prog(age, 1.0 + i as f32 * 0.12, 0.7)) * part;
+            let x = L + slot * (i as f32 + 0.5);
+            let ink = fade(t.ink, if part < 1.0 { 0.55 } else { 1.0 });
+            landmark(c, which, vec2(x, base), vec2(slot * 0.8, 190.0 * k), [ink, t.bg]);
         }
-        let full = W - 2.0 * L;
-        let mut act = None;
-        for (i, line) in lines.iter().enumerate() {
-            let y = FAKE_Y + i as f32 * FAKE_PITCH;
-            let h = FAKE_PITCH - 14.0;
-            let k = expo(prog(self.age, 0.25 + i as f32 * 0.08, 0.7));
-            let hot = ptr.over && Rect::new(L, y, full, h).contains(ptr.p);
-            let shown = self.pick.is_some();
-            let g = pop(prog(self.pick_age, 0.1 + i as f32 * 0.08, 0.8));
-            let is_fake = i == fake;
-            let fill = match (shown && g > 0.3, is_fake) {
-                (true, true) => accent(c.platform),
-                (true, false) => hex(0xDDF5E6),
-                _ if hot && !shown => hex(0xD3D5DC),
-                _ => hex(0xE9EAEE),
-            };
-            let x = L - (1.0 - k) * 60.0;
-            c.rrect(x, y, full, h, 14.0, fade(fill, k));
-            if shown && self.pick == Some(i) {
-                // A ring round the one the viewer picked.
-                let ring = if is_fake { BLACK } else { hex(0x55585F) };
-                c.rrect(x - 3.0, y - 3.0, full + 6.0, 3.0, 2.0, ring);
-                c.rrect(x - 3.0, y + h, full + 6.0, 3.0, 2.0, ring);
-                c.rrect(x - 3.0, y - 3.0, 3.0, h + 6.0, 2.0, ring);
-                c.rrect(x + full, y - 3.0, 3.0, h + 6.0, 2.0, ring);
-            }
-            let ink = if shown && is_fake && g > 0.3 { WHITE } else { BLACK };
-            let rows = c.wrap(line, 18.0, Bold, full - 32.0);
-            let top = y + h / 2.0 - (rows.len().min(3) as f32 - 1.0) * 11.0 + 6.0 - if shown { 8.0 } else { 0.0 };
-            for (j, r) in rows.iter().take(3).enumerate() {
-                c.text(r, x + 16.0, top + j as f32 * 22.0, 18.0, Bold, Left, fade(ink, k));
-            }
-            if shown {
-                let (word, col) = if is_fake { ("FAKE", WHITE) } else { ("TRUE", hex(0x1E7B45)) };
-                c.text(word, x + full - 14.0, y + h - 10.0, 13.0, Bold, Right, fade(col, g));
-                if self.pick == Some(i) {
-                    c.text("your pick", x + 16.0, y + h - 10.0, 13.0, Bold, Left, fade(if is_fake { WHITE } else { hex(0x55585F) }, g));
-                }
-                if is_fake && g > 0.3 {
-                    // Struck through.
-                    let w = (c.width(&rows[0], 18.0, Bold) * smooth(prog(self.pick_age, 0.4, 0.4))).min(full - 32.0);
-                    c.stroke(vec2(x + 16.0, top - 6.0), vec2(x + 16.0 + w, top - 6.0), 2.5, WHITE);
-                }
-            } else if hot && ptr.tap {
-                self.choose(i);
-                act = Some(Act::Kick);
-            }
-        }
-        act
+        let what = format!("Stacked up, that's {:.1} times the height of {name}.", times);
+        c.para(&what, L, base + 40.0, 19.0, Bold, Left, W - 2.0 * L, t.ink, age - 1.4);
+        None
     }
 
     fn bingo(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
@@ -2502,8 +2450,6 @@ impl Page {
 
 const DIAL: Vec2 = vec2(195.0, 344.0);
 const GUESS_Y: f32 = 230.0;
-const FAKE_Y: f32 = 190.0;
-const FAKE_PITCH: f32 = 112.0;
 const GUESS_PITCH: f32 = 92.0;
 /// Top and bottom of the sitting timeline.
 const TRACK: (f32, f32) = (250.0, 486.0);
@@ -2550,7 +2496,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bingo_lines_and_fakes_hold_up() {
+    fn bingo_lines_and_distances() {
         let mut card = [("", false); 9];
         for i in [0, 4, 8, 2] {
             card[i].1 = true;
@@ -2558,31 +2504,7 @@ mod tests {
         assert_eq!(bingo_lines(&card), [[0, 4, 8]]);
         card[6].1 = true;
         assert_eq!(bingo_lines(&card).len(), 2);
-
-        // Busiest on Fridays at 9 pm, with one quiet Monday morning.
-        let mut d = crate::data::Dataset::new(Platform::TikTok);
-        let day = |m, dd, h| chrono::NaiveDate::from_ymd_opt(2026, m, dd).unwrap().and_hms_opt(h, 0, 0).unwrap();
-        for week in 0..20 {
-            let friday = chrono::NaiveDate::from_ymd_opt(2026, 1, 2).unwrap() + chrono::Duration::weeks(week);
-            for i in 0..5 + week as u32 {
-                d.watches.push(friday.and_hms_opt(21, i, 0).unwrap());
-            }
-        }
-        d.watches.push(day(3, 2, 8));
-        d.watches.sort();
-        d.activity = d.watches.clone();
-        let s = Stats::new(&d, Period::Year(2026));
-        let truth = ["Friday is your busiest day of the week.", "You're watching most around 9 pm.", "Your biggest day was 15 May."];
-        let mut fakes = std::collections::HashSet::new();
-        for seed in 0..60 {
-            let (lines, fake) = facts(&s, seed).unwrap();
-            for (i, l) in lines.iter().enumerate() {
-                assert_eq!(truth.contains(&l.as_str()), i != fake, "{seed}: {l}");
-            }
-            fakes.insert(fake);
-        }
-        assert_eq!(fakes.len(), 3, "the fake moves around");
-        assert_eq!(bingo(&s).iter().filter(|x| x.1).count(), 1, "only the free square");
+        assert_eq!([metres(950.0), metres(10_432.0)], ["950 m", "10.4 km"]);
     }
 
     #[test]

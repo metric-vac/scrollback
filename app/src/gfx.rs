@@ -593,6 +593,12 @@ impl Canvas<'_> {
         draw_mesh(&Mesh { vertices, indices, texture: None });
     }
 
+    /// A convex polygon.
+    pub fn poly(&self, points: &[Vec2], c: Color) {
+        let mid = points.iter().copied().sum::<Vec2>() / points.len().max(1) as f32;
+        self.fan(mid, points.iter().copied(), c);
+    }
+
     /// Play triangle centred on its visual middle.
     pub fn play(&self, x: f32, y: f32, r: f32, c: Color) {
         let o = vec2(x, y);
