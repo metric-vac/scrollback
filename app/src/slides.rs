@@ -91,6 +91,8 @@ pub struct Page {
     pub engaged: bool,
     pick: Option<usize>,
     pick_age: f32,
+    /// Random for each show, for pages that pick something new every time.
+    seed: u64,
     a: f32,
     b: f32,
     bubbles: Vec<Bubble>,
@@ -105,7 +107,7 @@ pub fn build(s: &Stats) -> Vec<Page> {
         (Firsts, s.firsts.len() >= 2),
         (Creators, s.top_creators.len() >= 3),
         (Time, s.seconds > 3600),
-        (Instead, !ig && !plans(s.est_hours()).is_empty()),
+        (Instead, !ig && plan(s.est_hours(), 0).is_some()),
         (Clock, s.total > 0),
         (Weekday, s.total >= 20),
         (Calendar, s.total > 0),
@@ -280,20 +282,19 @@ const SKILLS: [(f32, &str, u8); 18] = [
     (6.0, "learned to juggle three balls", 11),
 ];
 
-/// Sets of [`SKILLS`] (by index) that fit in `h` hours together, two to four
-/// each, biggest first. Nothing takes more than 60% of the time, so a set is a
-/// mix rather than one huge thing. Each set comes from a different shuffle,
-/// fixed by the hours so a page shows the same sets every time.
-fn plans(h: f32) -> Vec<Vec<usize>> {
-    let mut seed = (h.to_bits() as u64 | 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+/// A random set of [`SKILLS`] (by index) that fit in `h` hours together, two
+/// to four of them, biggest first. Nothing takes more than 60% of the time,
+/// so the set is a mix rather than one huge thing. `seed` picks the mix.
+fn plan(h: f32, seed: u64) -> Option<Vec<usize>> {
+    let mut seed = (seed | 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let mut next = move || {
         seed ^= seed << 13;
         seed ^= seed >> 7;
         seed ^= seed << 17;
         seed
     };
-    let mut out: Vec<Vec<usize>> = vec![];
-    for _ in 0..12 {
+    // A few tries, in case one shuffle leaves only a single thing.
+    for _ in 0..20 {
         let mut order: Vec<usize> = (0..SKILLS.len()).filter(|&i| SKILLS[i].0 <= h * 0.6).collect();
         for i in (1..order.len()).rev() {
             order.swap(i, (next() % (i as u64 + 1)) as usize);
@@ -310,14 +311,11 @@ fn plans(h: f32) -> Vec<Vec<usize>> {
             }
         }
         set.sort_by(|a, b| SKILLS[*b].0.total_cmp(&SKILLS[*a].0));
-        if set.len() >= 2 && !out.contains(&set) {
-            out.push(set);
-        }
-        if out.len() == 5 {
-            break;
+        if set.len() >= 2 {
+            return Some(set);
         }
     }
-    out
+    None
 }
 
 /// Rough word counts of well-known books, shortest first.
@@ -393,14 +391,15 @@ pub fn accent(p: Platform) -> Color {
 
 impl Page {
     pub fn new(slide: Slide, platform: Platform) -> Page {
-        Page { slide, platform, engaged: false, age: 0.0, liked: false, pick: None, pick_age: 0.0, a: 0.0, b: 0.0, bubbles: vec![] }
+        let seed = macroquad::rand::rand() as u64;
+        Page { slide, platform, engaged: false, age: 0.0, liked: false, pick: None, pick_age: 0.0, seed, a: 0.0, b: 0.0, bubbles: vec![] }
     }
 
     pub fn restart(&mut self) {
         // A guess or a flipped card stays as the viewer left it.
         let keep = matches!(self.slide, Slide::Weekday | Slide::Type) && self.pick.is_some();
         let (pick, a) = if keep { (self.pick, self.a) } else { (None, 0.0) };
-        *self = Page { liked: self.liked, pick, a, pick_age: 9.0, engaged: keep, ..Page::new(self.slide, self.platform) };
+        *self = Page { liked: self.liked, pick, a, pick_age: 9.0, engaged: keep, seed: self.seed, ..Page::new(self.slide, self.platform) };
     }
 
     pub fn theme(&self) -> Theme {
@@ -468,7 +467,7 @@ impl Page {
                 "Estimated from the gaps between videos. The water line is your share of waking hours: {:.0}%.",
                 (waking_share(s) * 100.0).max(1.0)
             ),
-            Instead => "Typical hours from course guides. Tap for another set.".into(),
+            Instead => "Typical hours from course guides. A new mix every time.".into(),
             BigDay if s.platform == Platform::Instagram => "Likes, comments, messages, posts and stories, by hour.".into(),
             BigDay => "Videos started each hour that day.".into(),
             Break => "The longest stretch between two days with any activity.".into(),
@@ -511,7 +510,7 @@ impl Page {
             Total => format!("You watched {}, about {} a day.", plural(s.total, "video"), n(s.per_day())),
             Time => format!("That took about {} hours.", hours_text(s.est_hours())),
             Instead => {
-                let set = plans(s.est_hours()).swap_remove(0);
+                let set = plan(s.est_hours(), self.seed).unwrap_or_default();
                 format!("In that time you could have {}.", set.iter().map(|&i| SKILLS[i].1).collect::<Vec<_>>().join("; "))
             }
             Firsts => s.firsts.iter().map(|m| format!("{}: {}.", m.title, date(m.at.date()))).collect::<Vec<_>>().join(" "),
@@ -562,7 +561,7 @@ impl Page {
         match self.slide {
             Slide::Intro => years > 1 && stage && (CHIP_Y - 6.0..CHIP_Y + 40.0).contains(&p.y),
             Slide::Total => s.platform != Platform::Instagram && middle,
-            Slide::Time | Slide::Instead => middle,
+            Slide::Time => middle,
             Slide::Likes => middle,
             Slide::Clock => p.distance(DIAL) < 178.0,
             Slide::Weekday => self.pick.is_none() && stage && (168.0..540.0).contains(&p.y),
@@ -615,7 +614,7 @@ impl Page {
             Slide::Rewatch => self.rewatch(c, s, &t),
             Slide::Songs => self.songs(c, s, &t),
             Slide::Time => self.time(c, s, ptr, clean, &t),
-            Slide::Instead => self.instead(c, s, ptr, clean, &t),
+            Slide::Instead => self.instead(c, s, &t),
             Slide::Clock => self.clock(c, s, ptr, &t),
             Slide::Weekday => self.weekday(c, s, ptr, &t),
             Slide::Calendar => self.calendar(c, s, ptr, &t),
@@ -867,19 +866,10 @@ impl Page {
         None
     }
 
-    fn instead(&mut self, c: &Canvas, s: &Stats, ptr: Pointer, clean: bool, t: &Theme) -> Option<Act> {
+    fn instead(&mut self, c: &Canvas, s: &Stats, t: &Theme) -> Option<Act> {
         let h = s.est_hours();
-        let sets = plans(h);
-        if self.pick.is_none() {
-            self.choose(0);
-            self.pick_age = self.age;
-        } else if ptr.tap {
-            self.choose((self.pick.unwrap() + 1) % sets.len());
-        }
-        let pick = self.pick.unwrap() % sets.len();
-        let set = &sets[pick];
-        let age = self.pick_age;
-        let first = self.age;
+        let set = plan(h, self.seed)?;
+        let (age, first) = (self.age, self.age);
         let lead = format!("In those {} hours,", hours_text(h));
         c.reveal(&lead, L, 92.0, c.fit(&lead, Bold, W - 2.0 * L, 30.0), Bold, Left, t, first - 0.1);
         c.reveal("you could have", L, 128.0, 30.0, Bold, Left, t, first - 0.2);
@@ -920,11 +910,6 @@ impl Page {
         let rest = if spare >= 1.5 { format!("and still had {} hours left over.", hours_text(spare)) } else { "with hardly an hour to spare.".into() };
         let a = age - 0.6 - set.len() as f32 * 0.35;
         c.para(&rest, L, by + 36.0, 18.0, Bold, Left, bw, t.ink, a);
-        if !clean && sets.len() > 1 {
-            for j in 0..sets.len() {
-                c.circle(L + 4.0 + j as f32 * 14.0, by + 60.0, 4.0, fade(t.ink, if j == pick { 1.0 } else { 0.3 }));
-            }
-        }
         None
     }
 
@@ -2064,21 +2049,24 @@ mod tests {
 
     #[test]
     fn plans_fit_the_hours_and_mix_things_up() {
-        assert!(plans(8.0).is_empty());
-        for h in [40.0, 527.0, 1380.0, 9000.0] {
-            let sets = plans(h);
-            assert!(!sets.is_empty(), "{h}");
-            for set in &sets {
+        assert!(plan(8.0, 0).is_none());
+        let mut seen = std::collections::HashSet::new();
+        for h in [20.0, 40.0, 527.0, 1380.0, 9000.0] {
+            for seed in 0..50 {
+                let set = plan(h, seed).unwrap_or_else(|| panic!("{h} {seed}"));
                 assert!((2..=4).contains(&set.len()));
                 assert!(set.iter().map(|&i| SKILLS[i].0).sum::<f32>() <= h);
                 let mut g: Vec<_> = set.iter().map(|&i| SKILLS[i].2).collect();
+                g.sort();
                 g.dedup();
                 assert_eq!(g.len(), set.len());
+                if h == 527.0 {
+                    seen.insert(set);
+                }
             }
         }
-        // Sets differ, and the same hours always give the same sets.
-        assert!(plans(527.0).len() >= 3);
-        assert_eq!(plans(527.0), plans(527.0));
+        // Different shows get different mixes.
+        assert!(seen.len() >= 10);
         assert_eq!(book(1_000), None);
         // Someone who watches but never posts, comments or messages.
         let mut d = crate::data::Dataset::new(Platform::TikTok);
