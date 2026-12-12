@@ -208,52 +208,80 @@ fn under(number: &str, size: f32) -> f32 {
 }
 
 /// Things the hours could have gone on instead: typical hours, what it is, and
-/// a group so one set doesn't learn two languages or study astrophysics twice.
-const SKILLS: [(f32, &str, u8); 12] = [
-    // UK degrees are 360 credits of 10 notional study hours each.
-    (3600.0, "studied for a whole degree in astrophysics", 0),
-    // The US Foreign Service Institute's class hours to working proficiency.
-    (2200.0, "learned Japanese well enough to work in it", 1),
-    (600.0, "learned Spanish well enough to work in it", 1),
-    // Twelve full-time weeks.
-    (500.0, "finished a full-time coding bootcamp", 2),
-    // A 15-credit module.
-    (150.0, "passed a university module in astrophysics", 0),
-    (100.0, "learned enough piano to play simple pieces", 3),
-    // Two hours a dish.
-    (100.0, "learned to cook 50 new dishes", 4),
-    // The FAA's minimum is 40 flight hours; most people need 60 to 75.
-    (70.0, "earned a private pilot's licence", 5),
-    // The UK's DVSA gives 45 hours of lessons as the average.
-    (45.0, "learned to drive", 6),
-    // About 587,000 words at 250 a minute.
-    (39.0, "read War and Peace, cover to cover", 7),
-    (20.0, "learned to touch type", 8),
-    (10.0, "learned to solve a Rubik's cube", 9),
+/// a group so one set doesn't, say, learn two languages or two kinds of first aid.
+const SKILLS: [(f32, &str, u8); 18] = [
+    // The US Foreign Service Institute's class hours to professional proficiency.
+    (2200.0, "learned Korean well enough to work in it", 0),
+    (600.0, "learned Italian well enough to work in it", 0),
+    // About 2,190 miles at 2 miles an hour.
+    (1100.0, "hiked the whole Appalachian Trail", 1),
+    // About 32 days of 6 hours' walking.
+    (190.0, "walked the Camino de Santiago, all 800 km", 1),
+    // Yoga Alliance's RYT 200.
+    (200.0, "qualified as a yoga teacher", 2),
+    // US EMT-Basic courses run from about 144 to 330 clock hours.
+    (170.0, "trained as an emergency medical technician", 3),
+    // NOLS and the Red Cross both run it as 80 hours.
+    (80.0, "become a Wilderness First Responder", 3),
+    // The Red Cross course is about 27.5 hours.
+    (28.0, "qualified as a lifeguard", 3),
+    // Guides give 150 to 175 hours.
+    (160.0, "built your own cedar-strip canoe", 4),
+    // CS50's FAQ: 10 to 20 hours a week of problem sets, over about 11 weeks.
+    (150.0, "finished Harvard's CS50 coding course", 5),
+    // Signature's Level 1 Award: 64 guided hours and 26 of study.
+    (90.0, "passed a first course in British Sign Language", 6),
+    // At 1,000 words an hour.
+    (50.0, "written the first draft of a novel", 7),
+    // A Ludum Dare compo gives one person 48 hours, from scratch.
+    (48.0, "made a video game from scratch", 8),
+    // RYA Competent Crew: five days aboard.
+    (40.0, "learned to crew a sailing yacht", 9),
+    // PADI: 5 to 10 hours online, then 3 to 4 days in the water.
+    (30.0, "become a certified scuba diver", 10),
+    // About 480,000 words at 250 a minute.
+    (32.0, "read all of The Lord of the Rings", 12),
+    // Guides give 3 to 15 hours of practice.
+    (10.0, "learned to solve a Rubik's cube", 13),
+    // A logged attempt took about 6 hours to reach 100 catches.
+    (6.0, "learned to juggle three balls", 11),
 ];
 
 /// Sets of [`SKILLS`] (by index) that fit in `h` hours together, two to four
-/// each, biggest first. Nothing takes more than 60% of the time, so a set
-/// is a mix rather than one huge thing; later sets leave out the earlier
-/// sets' first choices, for variety.
+/// each, biggest first. Nothing takes more than 60% of the time, so a set is a
+/// mix rather than one huge thing. Each set comes from a different shuffle,
+/// fixed by the hours so a page shows the same sets every time.
 fn plans(h: f32) -> Vec<Vec<usize>> {
+    let mut seed = (h.to_bits() as u64 | 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
     let mut out: Vec<Vec<usize>> = vec![];
-    for skip in 0..4 {
-        let (mut left, mut groups, mut set, mut skipped) = (h, vec![], vec![], 0);
-        for (i, &(need, _, g)) in SKILLS.iter().enumerate() {
-            if need > left || need > h * 0.6 || groups.contains(&g) || set.len() == 4 {
-                continue;
-            }
-            if skipped < skip {
-                skipped += 1;
-                continue;
-            }
-            left -= need;
-            groups.push(g);
-            set.push(i);
+    for _ in 0..12 {
+        let mut order: Vec<usize> = (0..SKILLS.len()).filter(|&i| SKILLS[i].0 <= h * 0.6).collect();
+        for i in (1..order.len()).rev() {
+            order.swap(i, (next() % (i as u64 + 1)) as usize);
         }
+        // Bigger things first, in shuffled order, so the hours get used up.
+        order.sort_by_key(|&i| SKILLS[i].0 < h * 0.1);
+        let (mut left, mut groups, mut set) = (h, vec![], vec![]);
+        for i in order {
+            let (need, _, g) = SKILLS[i];
+            if need <= left && !groups.contains(&g) && set.len() < 4 {
+                left -= need;
+                groups.push(g);
+                set.push(i);
+            }
+        }
+        set.sort_by(|a, b| SKILLS[*b].0.total_cmp(&SKILLS[*a].0));
         if set.len() >= 2 && !out.contains(&set) {
             out.push(set);
+        }
+        if out.len() == 5 {
+            break;
         }
     }
     out
@@ -407,7 +435,7 @@ impl Page {
                 "Estimated from the gaps between videos. The water line is your share of waking hours: {:.0}%.",
                 (waking_share(s) * 100.0).max(1.0)
             ),
-            Instead => "Typical hours, from course guides and licence minimums. Tap for another set.".into(),
+            Instead => "Typical hours from course guides. Tap for another set.".into(),
             Firsts => "The earliest in your export. Tap the card for the next one.".into(),
             Clock => "Drag around the dial to check any hour.".into(),
             Weekday if self.pick.is_none() => "Tap your guess.".into(),
@@ -810,7 +838,7 @@ impl Page {
         c.reveal("you could have", L, 128.0, 30.0, Bold, Left, t, first - 0.2);
 
         let mark = accent(c.platform);
-        let mut y = 196.0;
+        let mut y = 190.0;
         for (n, &i) in set.iter().enumerate() {
             let (need, what, _) = SKILLS[i];
             let a = age - 0.4 - n as f32 * 0.35;
@@ -824,13 +852,14 @@ impl Page {
                     c.stroke(q, q.lerp(r, tick * 2.0 - 1.0), 3.5, WHITE);
                 }
             }
-            let end = c.para(what, L + 42.0, y, 21.0, Bold, Left, W - 2.0 * L - 42.0, t.ink, a);
-            c.para(&format!("about {} hours", hours_text(need)), L + 42.0, end - 2.0, 15.0, Bold, Left, 280.0, fade(t.ink, 0.6), a - 0.1);
-            y = end + 44.0;
+            let end = c.para(what, L + 42.0, y, 19.0, Bold, Left, W - 2.0 * L - 42.0, t.ink, a);
+            c.para(&format!("about {} hours", commas(need as u64)), L + 42.0, end - 3.0, 14.0, Bold, Left, 280.0, fade(t.ink, 0.6), a - 0.1);
+            y = end + 34.0;
         }
 
-        // The hours as one bar, filling up thing by thing.
-        let (bw, by) = (W - 2.0 * L, 566.0);
+        // The hours as one bar, filling up thing by thing. It sits under the
+        // list and stays clear of the caption and account name below.
+        let (bw, by) = (W - 2.0 * L, (y - 8.0).min(510.0));
         c.rrect(L, by, bw, 14.0, 7.0, fade(t.ink, 0.12));
         let mut x = L;
         for (n, &i) in set.iter().enumerate() {
@@ -843,12 +872,11 @@ impl Page {
         let spare = h - used;
         let rest = if spare >= 1.5 { format!("and still had {} hours left over.", hours_text(spare)) } else { "with hardly an hour to spare.".into() };
         let a = age - 0.6 - set.len() as f32 * 0.35;
-        c.para(&rest, L, by + 40.0, 18.0, Bold, Left, bw, t.ink, a);
+        c.para(&rest, L, by + 36.0, 18.0, Bold, Left, bw, t.ink, a);
         if !clean && sets.len() > 1 {
             for j in 0..sets.len() {
-                c.circle(L + 4.0 + j as f32 * 14.0, by + 72.0, 4.0, fade(t.ink, if j == pick { 1.0 } else { 0.3 }));
+                c.circle(L + 4.0 + j as f32 * 14.0, by + 60.0, 4.0, fade(t.ink, if j == pick { 1.0 } else { 0.3 }));
             }
-            c.text("Tap for another", L + 12.0 + sets.len() as f32 * 14.0, by + 77.0, 15.0, Bold, Left, fade(t.ink, prog(a, 0.0, 0.3)));
         }
         None
     }
@@ -1859,7 +1887,7 @@ mod tests {
 
     #[test]
     fn plans_fit_the_hours_and_mix_things_up() {
-        assert!(plans(20.0).is_empty());
+        assert!(plans(8.0).is_empty());
         for h in [40.0, 527.0, 1380.0, 9000.0] {
             let sets = plans(h);
             assert!(!sets.is_empty(), "{h}");
@@ -1871,7 +1899,9 @@ mod tests {
                 assert_eq!(g.len(), set.len());
             }
         }
-        let big = &plans(1380.0)[0];
+        // Sets differ, and the same hours always give the same sets.
+        assert!(plans(527.0).len() >= 3);
+        assert_eq!(plans(527.0), plans(527.0));
         assert_eq!(book(1_000), None);
         assert_eq!(book(30_182), Some(("Animal Farm", 1)));
         assert_eq!(book(6_145), Some(("The Cat in the Hat", 3)));
@@ -1879,6 +1909,5 @@ mod tests {
         assert_eq!(wait_text(600), "10 minutes");
         assert_eq!(wait_text(5400), "1.5 hours");
         assert_eq!(wait_text(7200), "2 hours");
-        assert_eq!(SKILLS[big[0]].1, "learned Spanish well enough to work in it");
     }
 }
