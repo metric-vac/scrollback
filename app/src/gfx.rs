@@ -79,8 +79,10 @@ pub enum Align {
 }
 
 pub struct Assets {
-    /// By platform, then [`Face`].
-    fonts: [[Font; 4]; 3],
+    /// Font files by platform, then [`Face`].
+    faces: [[&'static [u8]; 4]; 3],
+    /// Loaded fonts by platform, face and size band: see [`band`].
+    fonts: RefCell<HashMap<(usize, usize, i32), Font>>,
     backdrops: [Material; 3],
     split: Material,
     /// The viewer's own pictures by path, and when each arrived.
@@ -225,11 +227,6 @@ void main() {
 
 impl Assets {
     pub fn load() -> Assets {
-        let font = |b: &[u8]| {
-            let mut f = load_ttf_font_from_bytes(b).expect("bundled font");
-            f.set_filter(FilterMode::Linear);
-            f
-        };
         let material = |fragment, uniforms: Vec<UniformDesc>| {
             load_material(
                 ShaderSource::Glsl { vertex: VERTEX, fragment },
@@ -240,26 +237,27 @@ impl Assets {
         let u4 = |n| UniformDesc::new(n, UniformType::Float4);
         let u2 = |n| UniformDesc::new(n, UniformType::Float2);
         Assets {
-            fonts: [
+            faces: [
                 [
-                    font(include_bytes!("../assets/tiktok-big.ttf")),
-                    font(include_bytes!("../assets/tiktok-slim.ttf")),
-                    font(include_bytes!("../assets/tiktok-bold.ttf")),
-                    font(include_bytes!("../assets/tiktok-text.ttf")),
+                    include_bytes!("../assets/tiktok-big.ttf"),
+                    include_bytes!("../assets/tiktok-slim.ttf"),
+                    include_bytes!("../assets/tiktok-bold.ttf"),
+                    include_bytes!("../assets/tiktok-text.ttf"),
                 ],
                 [
-                    font(include_bytes!("../assets/instagram-big.ttf")),
-                    font(include_bytes!("../assets/instagram-slim.ttf")),
-                    font(include_bytes!("../assets/instagram-bold.ttf")),
-                    font(include_bytes!("../assets/instagram-text.ttf")),
+                    include_bytes!("../assets/instagram-big.ttf"),
+                    include_bytes!("../assets/instagram-slim.ttf"),
+                    include_bytes!("../assets/instagram-bold.ttf"),
+                    include_bytes!("../assets/instagram-text.ttf"),
                 ],
                 [
-                    font(include_bytes!("../assets/youtube-big.ttf")),
-                    font(include_bytes!("../assets/youtube-slim.ttf")),
-                    font(include_bytes!("../assets/youtube-bold.ttf")),
-                    font(include_bytes!("../assets/youtube-text.ttf")),
+                    include_bytes!("../assets/youtube-big.ttf"),
+                    include_bytes!("../assets/youtube-slim.ttf"),
+                    include_bytes!("../assets/youtube-bold.ttf"),
+                    include_bytes!("../assets/youtube-text.ttf"),
                 ],
             ],
+            fonts: RefCell::default(),
             backdrops: [LIQUID, GRADIENT, PLAY]
                 .map(|f| material(f, vec![u4("bg"), u4("blob_a"), u4("blob_b"), u4("overlap"), u4("size"), u2("lean"), u2("tuck")])),
             split: material(SPLIT, vec![u2("offset")]),
@@ -330,13 +328,39 @@ pub struct Canvas<'a> {
 
 /// The size to rasterise type at, and the scale that corrects it. Large sizes
 /// are rounded and capped so counting, resizing and dense screens don't fill
-/// the glyph atlas with near-duplicates.
+/// the glyph atlas with near-duplicates: large type snaps up to a short ladder
+/// of device-pixel sizes, 20% apart, and is scaled down from there.
 fn raster(px: f32) -> (u16, f32) {
-    let step = if px < 32.0 { 1.0 } else if px < 96.0 { 2.0 } else { 8.0 };
-    let cap = 320.0 / screen_dpi_scale();
-    let used = ((px / step).round() * step).min(cap).max(1.0).round();
+    let dpi = screen_dpi_scale();
+    let dev = px * dpi;
+    let used = if dev < 96.0 {
+        let step = if px < 32.0 { 1.0 } else { 2.0 };
+        (px / step).round() * step
+    } else {
+        let mut rung = 96.0;
+        while rung < dev && rung < RASTER_CAP {
+            rung = (rung * 1.2_f32).min(RASTER_CAP);
+        }
+        (rung / dpi).floor()
+    };
+    let used = used.max(1.0);
     (used as u16, px / used)
 }
+
+/// Which font object, and so which glyph atlas, type rasterised at `px` uses.
+///
+/// Each atlas doubles when full, and many phone GPUs refuse textures over 4096
+/// pixels: past that every glyph draws as a solid box. With one atlas per face,
+/// a phone screen grew the headline face's to 8192, because macroquad packs
+/// glyphs in rows as tall as their tallest, and refills them in random order on
+/// each growth, so a few huge digits left most rows empty. Sizes within 25% of
+/// each other share an atlas, which keeps every row close to full.
+fn band(px: u16) -> i32 {
+    (f32::from(px) * screen_dpi_scale()).max(1.0).log(1.25).floor() as i32
+}
+
+/// The largest size, in device pixels, glyphs are rasterised at.
+const RASTER_CAP: f32 = 320.0;
 
 impl Canvas<'_> {
     pub fn shifted(self, dy: f32) -> Self {
@@ -362,9 +386,23 @@ impl Canvas<'_> {
 
     // -- type
 
+    /// The font to rasterise `face` at `px` with. Loaded on first use.
+    fn font(&self, face: Face, px: u16) -> Font {
+        let key = (self.platform as usize, face as usize, band(px));
+        let mut fonts = self.assets.fonts.borrow_mut();
+        fonts
+            .entry(key)
+            .or_insert_with(|| {
+                let mut f = load_ttf_font_from_bytes(self.assets.faces[key.0][key.1]).expect("bundled font");
+                f.set_filter(FilterMode::Linear);
+                f
+            })
+            .clone()
+    }
+
     pub fn width(&self, s: &str, size: f32, face: Face) -> f32 {
         let (px, k) = raster(size * self.u);
-        measure_text(s, Some(&self.assets.fonts[self.platform as usize][face as usize]), px, k).width / self.u
+        measure_text(s, Some(&self.font(face, px)), px, k).width / self.u
     }
 
     /// Largest size up to `max` at which `s` fits in `w`.
@@ -383,8 +421,8 @@ impl Canvas<'_> {
         if c.a <= 0.003 || scale <= 0.0 || s.is_empty() {
             return;
         }
-        let font = &self.assets.fonts[self.platform as usize][face as usize];
         let (px, k) = raster(size * self.u);
+        let font = &self.font(face, px);
         let scale = scale * k;
         if self.warm {
             // Measuring caches the glyphs; counters pass through every digit.

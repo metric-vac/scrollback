@@ -77,6 +77,7 @@ Needs `rustup target add wasm32-unknown-unknown` once per machine; already done 
 - Each new drop replaces that platform's earlier data, so several zips from one export must be selected together.
 - macroquad is pinned because `web/gl.js` must match its miniquad version. That file also has one local edit, a 2x cap on pixel density.
 - Shader noise must not use the usual `sin(dot(...))` hash: it broke at large coordinates and left a black wedge across the page.
+- Big numbers once drew as black boxes on a friend's Huawei phone (14 December 2026): the headline font's glyph atlas grew to 8192×8192, past what many phone GPUs allow. Macroquad repacks glyphs in random order into rows as tall as their tallest, so mixed sizes waste most of the atlas. `gfx.rs` now loads a separate font object per size band (`band()`, sizes within 25% share one), and `raster()` snaps large type to a ladder 20% apart. All three real exports now stay at 2048 or less at phone and desktop sizes. To check, wrap `texImage2D` in headless Chromium and log the largest size. Not yet confirmed on the Huawei itself.
 - `Feed::warm` draws every page once before a show starts, so glyphs aren't created mid-animation.
 - YouTube logs "glBindTexture called with an already deleted texture ID 30" once in headless Chromium. It happened before the 12 December changes too and nothing visibly breaks.
 - Tested in headless Chromium only, at desktop and phone sizes. Not tested: Firefox, Safari, a real phone, dragging files onto the page.
